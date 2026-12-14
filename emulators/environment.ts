@@ -1,4 +1,5 @@
 export const baseUrlAliases: Readonly<Record<string,readonly string[]>> = {
+  jev:["TYPESAFE_API_BASE_URL"],
   "google-places":["GOOGLE_PLACES_API_URL"],
   "connectivity-check":["VITE_CONNECTIVITY_CHECK_BASE_URL"],
   google:["VITE_GOOGLE_API_BASE_URL"],
@@ -11,6 +12,10 @@ export function baseUrlNames({service,baseUrlEnv}: {service:string,baseUrlEnv:st
 }
 
 export const baseUrlPaths: Readonly<Record<string,Readonly<Record<string,string>>>> = {
+  jev:{
+    CLOUDFLARE_AI_GATEWAY_URL:"/client/v4/accounts/acct-1/ai/run",
+    CLOUDFLARE_AI_BASE_URL:"/client/v4"
+  },
   network:{
     GOOGLE_PLACES_BASE_URL:"/google/places/v1",
     YELP_API_BASE_URL:"/venues/yelp/v3",

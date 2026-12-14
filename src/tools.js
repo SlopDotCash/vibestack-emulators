@@ -3,6 +3,14 @@ function localSearchTools(event) {
   if (!(event.target instanceof Element) || event.defaultPrevented) return
   if (event.type === "keydown" && (!["Enter"," "].includes(event.key) || event.repeat ||
       !event.target.matches("[data-local-dialog]"))) return
+  const regions = event.target.closest('button[aria-controls="nearby"]')
+  if (regions) {
+    const list = document.getElementById("nearby")
+    list.hidden = !list.hidden
+    regions.setAttribute("aria-expanded", String(!list.hidden))
+    regions.closest(".cl-link-expando-group").classList.toggle("expanded",!list.hidden)
+    return
+  }
   const trigger = event.target.closest("[data-local-dialog]")
   if (trigger) {
     event.preventDefault()

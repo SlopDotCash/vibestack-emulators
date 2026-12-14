@@ -199,3 +199,24 @@ test("the Network command exposes the exact prefixed URLs and serves scoped job 
       url:environment.YELP_API_BASE_URL+"/businesses/yelp_nyc_bleecker_roasters"
     }}}})
   }),60000)
+
+test("the decision launch maps Alpha and Eliza to the same local endpoints", () =>
+  withCommand("jev",async ({origin,environment}) => {
+    expect(environment).toEqual({
+      TYPESAFE_BASE_URL:origin,TYPESAFE_API_BASE_URL:origin,
+      CLOUDFLARE_AI_GATEWAY_URL:origin+"/client/v4/accounts/acct-1/ai/run",
+      CLOUDFLARE_AI_BASE_URL:origin+"/client/v4"
+    })
+    const options = (model:string,marker:string) => ({
+      method:"POST",headers:{authorization:"Bearer "+marker,"content-type":"application/json"},
+      body:JSON.stringify({model,state:{prompt:"Check screen"},questions:{urgent:{type:"noul",instructions:"Urgent?"}}}),
+      redirect:"error" as const
+    })
+    const expected = {answers:{urgent:{type:"noul",noul:0.91}}}
+    const path = environment.TYPESAFE_BASE_URL+"/v1/systemone"
+    expect((await fetch(path,options("jev-latest","wrong"))).status).toBe(401)
+    expect(await (await fetch(path,options("jev-latest","jev-key"))).json()).toMatchObject(expected)
+    const alpha = environment.CLOUDFLARE_AI_GATEWAY_URL+"/@cf/cloudflare/clef-2"
+    expect(alpha).toBe(environment.CLOUDFLARE_AI_BASE_URL+"/accounts/acct-1/ai/run/@cf/cloudflare/clef-2")
+    expect(await (await fetch(alpha,options("clef-2","cf-tok"))).json()).toMatchObject({success:true,result:expected})
+  }),60000)

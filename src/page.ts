@@ -86,7 +86,7 @@ export function page(site: Site, run: string, w: Workspace, error = "") {
     if (action === "search" && label === "Search") {
       if (site.id === "craigslist") return observed('type="submit" aria-label="Search"')
       if (site.id === "youtube") return observed('type="submit" class="ytSearchboxComponentSearchButton" title="Search" aria-label="Search"')
-      if (site.id === "taskrabbit") return observed('type="submit" tabindex="0" class="MuiButtonBase-root MuiButton-root MuiButton-contained MuiButton-containedPrimary MuiButton-sizeMedium MuiButton-containedSizeMedium MuiButton-colorPrimary MuiButton-disableElevation TRButton-Root mui-zbcbvi" data-testid="searchButton"')
+      if (site.id === "taskrabbit") return observed('type="' + (s.query.trim() ? "submit" : "button") + '" tabindex="0" class="MuiButtonBase-root MuiButton-root MuiButton-contained MuiButton-containedPrimary MuiButton-sizeMedium MuiButton-containedSizeMedium MuiButton-colorPrimary MuiButton-disableElevation TRButton-Root mui-zbcbvi" data-testid="searchButton"')
       if (site.id === "wikipedia") return observed('type="submit" class="cdx-button cdx-search-input__end-button"')
       if (site.id === "instacart") return observed('type="submit" class="e-1u55v2j" aria-label="Search"')
       if (site.id === "google") {
@@ -183,7 +183,7 @@ export function page(site: Site, run: string, w: Workspace, error = "") {
     : site.id === "taskrabbit" ? taskMarket(nav,search,shortcuts(),landing)
     : site.id === "uber" ? rides(nav,search,landing,localControl)
     : site.id === "instacart" ? groceries(nav,search,landing,s.cart.length,form,s.view === "cart" || s.view === "home")
-    : site.id === "craigslist" && landing ? classifiedDirectory(nav,search,supports("post"),form,localControl)
+    : site.id === "craigslist" && landing ? classifiedDirectory(nav,search,supports("post"),form,localControl,esc,run)
     : `<section class="mast">${portal ? "" : heading + search}${nav}</section>${portal}`
   const matches = results(site,s)
   const query = s.query ? `<p role="status">${matches.length || "No"} results for “${esc(s.query)}”</p>` : ""
@@ -438,7 +438,7 @@ export function page(site: Site, run: string, w: Workspace, error = "") {
   }
   const saved = all.filter(r => has("save",r.id))
   const past = receipts(s)
-  const activity = `<aside aria-label="Activity">${saved.length ? `<h3>Saved</h3>${saved.map(r => button("selectItem",r.title,r.id)).join("")}` : ""}
+  const activity = `<aside aria-label="Activity"${site.id === "craigslist" ? ' id="cl-saved" tabindex="-1"' : ""}>${saved.length ? `<h3>Saved</h3>${saved.map(r => button("selectItem",r.title,r.id)).join("")}` : ""}
     ${past.length ? `<h3>Activity</h3>${past.map((e,i) => `<p>${esc(quote(e).title)} · ${money(quote(e).total)}${latest(s,String(i+1),"cancelBooking") ? " · Cancelled" : ""}</p>`).join("")}` : ""}</aside>`
-  return shell(bar + `<div class="workspace"><section>${area()}</section>${saved.length || past.length ? activity : ""}</div>`)
+  return shell(bar + `<div class="workspace"><section>${area()}</section>${saved.length || past.length ? activity : ""}</div>${site.id === "craigslist" && landing && !saved.length && supports("save") ? '<section class="cl-empty" id="cl-saved" tabindex="-1">No favorites yet. Open a listing and choose Save.</section>' : ""}`)
 }

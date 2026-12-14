@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs"
+import { createDecisionServer } from "./data/decision/index.ts"
 import { dataProviders } from "./data/index.ts"
 import { baseUrlNames, baseUrlPaths } from "./environment.ts"
 import { createGoogleEmulator } from "./grace/google.ts"
@@ -12,6 +13,7 @@ import { createCloudflareAiEmulator } from "./grace/cloudflare-ai.ts"
 
 export const providers = {
   ...dataProviders,
+  jev: createDecisionServer,
   google: createGoogleEmulator,
   grocery: createGroceryEmulator,
   "google-places": createGooglePlacesEmulator,

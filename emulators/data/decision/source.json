@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "id": "alpha",
+      "repository": "AlphaPhone/alpha",
+      "revision": "eb946292b5d8dfc51ab03846f6d3358a0c94859a",
+      "license": "MIT",
+      "files": [
+        {
+          "path": "LICENSE",
+          "gitBlob": "f13b6048ee160b8f2451b26260af369ca4461ee0",
+          "sha256": "fe7af7798230b5b9b6b68de94c34366ef3b166151da34746a4f6a9fd53a448da"
+        },
+        {
+          "path": "apps/agent/test/fakes/decision-providers.ts",
+          "gitBlob": "620f0fe5ba3ea9e7c5a4bea78951e5d24003523f",
+          "sha256": "a60d2812d0c83df8949c64df3cdc73cd0ca802cab5424cc1594eb516517874a3"
+        },
+        {
+          "path": "apps/agent/test/routing-benchmark.test.ts",
+          "gitBlob": "ae42ef0696c1f2717467f96090ae32da47b23c4e",
+          "sha256": "f3b3c68f415f6c2418511f552cbc10522559eebad934a0817bb5f56de856b6c9"
+        },
+        {
+          "path": "apps/agent/src/plugins/decision-models.ts",
+          "gitBlob": "7246b7dfd7c201a14822e64c541c739a9bcce67a",
+          "sha256": "e57a02b604c529e21ce4ee5246bfe662e9ea7f0cd558ef1fdc5e708f83afde26"
+        }
+      ]
+    },
+    {
+      "id": "eliza",
+      "repository": "elizaOS/eliza",
+      "revision": "df0268bb556691086730fdb097f585ee2c8e48c8",
+      "license": "MIT",
+      "files": [
+        {
+          "path": "LICENSE",
+          "gitBlob": "2a5dfe7a78df1ec7dad9fe5fbbf41fc65f6fa8fd",
+          "sha256": "d0590837a439c742e89c8226137dd4e902fa1e0df486347dbfc9b8ba68b5826d"
+        },
+        {
+          "path": "packages/plugin-decision-models/test/decision-models.test.vibe",
+          "gitBlob": "11a3cb4c4b9a96c94e561ae558ae1a1fab268cef",
+          "sha256": "fa3f2bd242237fe2ee96d6d87e55c774acbf41851556595393f0392bb3c3f4e4"
+        },
+        {
+          "path": "packages/plugin-decision-models/src/typesafe.vibe",
+          "gitBlob": "cc62391741f49f9bb3f8046d2c3ffb411fd3fae9",
+          "sha256": "3671adc840804e6003ec9e74f8e55dc819a94a44828445091d86651552bf3c64"
+        },
+        {
+          "path": "packages/plugin-decision-models/src/cloudflare.vibe",
+          "gitBlob": "47e09d7d624fb03613ff647b47a8b84dcde2b7b9",
+          "sha256": "4e19d7cf6eee1023a136d989103e6082c663e962812cd044f2b37110e8af924d"
+        },
+        {
+          "path": "packages/plugin-decision-models/src/http.egress.vibe",
+          "gitBlob": "09ef709ab925a54c0c768e0ed0337dbc07184cc9",
+          "sha256": "ff7291364058b6e7b964b97916acc2966ad3161f27b06cb1d1e9181d2e59b92f"
+        }
+      ]
+    }
+  ],
+  "adaptations": [
+    "Alpha's decision-providers.ts supplies the strict timer and screen answers, status handling and provider-specific envelopes. The local service restricts inputs to the owners' finite, synthetic fixtures, and stores only an accepted counter per run.",
+    "Eliza's decision-models.test.vibe supplies the three-question routing answers and usage. The clients have different Cloudflare base URL precedence. Set both URLs from the launch environment and select only the simulation provider under test.",
+    "Only the PNG signature and two constant one-pixel PNGs in the owners' tests are accepted. No image generation, network calls, inference or provider secrets are used."
+  ]
+}

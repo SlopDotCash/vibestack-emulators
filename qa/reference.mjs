@@ -1,11 +1,10 @@
 import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, writeFileSync } from "node:fs"
 import { resolve, join } from "node:path"
 import { gzipSync } from "node:zlib"
 import puppeteer from "puppeteer-core"
-import { examples, summarize } from "./observations.mjs"
+import { compareControls, examples, primary, selectorDigest, summarize } from "./observations.mjs"
 
-const source = JSON.parse(readFileSync(new URL("../research/public-surfaces.json",import.meta.url),"utf8"))
 const approved = {
   craigslist:"https://sfbay.craigslist.org", linkedin:"https://www.linkedin.com", x:"https://x.com",
   tiktok:"https://www.tiktok.com", instagram:"https://www.instagram.com", facebook:"https://www.facebook.com",
@@ -21,7 +20,7 @@ process.umask(0o077)
 const root = resolve(import.meta.dirname,"../.cache/public",new Date().toISOString().replace(/[:.]/g,"-"))
 const extended = process.argv[2] === "--examples"
 const requested = process.argv.slice(extended ? 3 : 2)
-const pages = extended ? examples : source.sites
+const pages = extended ? examples : primary
 const allowed = extended ? new Map([
   ["yt-public","www.youtube.com"],["yt-search","www.youtube.com"],["yt-watch","www.youtube.com"],
   ["tt-public","www.tiktok.com"],["ig-public","www.instagram.com"],["fb-public","www.facebook.com"],
@@ -136,25 +135,10 @@ try {
       info.httpStatus = response?.status()
       if (!response?.ok()) { info.status = "blocked"; continue }
       await page.waitForNetworkIdle({idleTime:600,timeout:8000}).catch(()=>{})
-      if (extended) {
-        if (id === "yt-watch") await page.waitForSelector("#movie_player video",{visible:true,timeout:12000}).catch(() => {})
-        info.comparison = await page.evaluate(controls => controls.map(({selector,slot,tag,attrs,variant}) => {
-          const visible = [...document.querySelectorAll(selector)].filter(el => {
-            const rect = el.getBoundingClientRect()
-            return rect.width > 0 && rect.height > 0 && getComputedStyle(el).visibility === "visible"
-          })
-          const matches = visible.filter(el => el.localName === tag &&
-            Object.entries(attrs ?? {}).every(([name,value]) => el.getAttribute(name) === value))
-          const differences = visible.map(el => {
-            const changed = Object.keys(attrs ?? {}).filter(name => el.getAttribute(name) !== attrs[name])
-            if (el.localName !== tag) changed.unshift("tag")
-            return changed
-          }).sort((a,b) => a.length - b.length)
-          const player = variant && (document.querySelector('#movie_player .ytp-play-button[aria-label="Play (k)"]') ? "paused"
-            : document.querySelector('#movie_player .ytp-play-button[aria-label="Pause (k)"]') ? "playing" : "unknown")
-          return {slot,selector,visible:visible.length,matches:matches.length,changed:differences[0] ?? ["missing"],
-            ...(variant ? {variant,player,alternate:player !== "unknown" && player !== variant} : {})}
-        }),original.selectors)
+      if (id === "yt-watch") await page.waitForSelector("#movie_player video",{visible:true,timeout:12000}).catch(() => {})
+      if (original.selectors.length) {
+        info.selectorDigest = selectorDigest(original.selectors)
+        info.comparison = await page.evaluate(compareControls,original.selectors)
       }
       const {publicHTML,...frame} = await inspectDocument(page)
       if (/<script[ >]|<input[^>]+type="(?:hidden|password|email)"| (?:value|href|src|srcset|on[a-z]+|action)="/i.test(publicHTML))

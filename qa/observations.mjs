@@ -6,13 +6,63 @@ import { gunzipSync } from "node:zlib"
 
 const base = resolve(import.meta.dirname,"../.cache/public")
 const profiles = JSON.parse(readFileSync(new URL("../research/profiles.json",import.meta.url),"utf8"))
-export const examples = Object.entries(profiles.captures).filter(([,page]) => !page.entry).map(([id,page]) => ({
+const captures = Object.entries(profiles.captures)
+function controls(id,site,url) {
+  const matches = new Set(captures.filter(([key,page]) =>
+    (page.entry ?? key) === id && page.site === site && page.url === url).map(([key]) => key))
+  return (profiles.controls[site] ?? []).filter(c => matches.has(c.capture))
+    .map(({capture,selector,slot,attrs,tag,variant}) => ({capture,selector,slot,attrs,tag,variant}))
+}
+const sites = JSON.parse(readFileSync(new URL("../research/public-surfaces.json",import.meta.url),"utf8")).sites
+export const primary = sites.map(page => ({...page,selectors:controls(page.id,page.id,page.url)}))
+export const examples = captures.filter(([,page]) => !page.entry).map(([id,page]) => ({
   id,url:page.url,scope:"Additional public " + page.site + " page. Compare visible selectors to the recorded sample.",
-  selectors:profiles.controls[page.site].filter(c => c.capture === id || profiles.captures[c.capture]?.entry === id)
-    .map(({selector,slot,attrs,tag,variant}) => ({selector,slot,attrs,tag,variant}))
+  selectors:controls(id,page.site,page.url)
 }))
-const sources = [...JSON.parse(readFileSync(new URL("../research/public-surfaces.json",import.meta.url),"utf8")).sites,...examples]
+const sources = [...primary,...examples]
 const hash = data => createHash("sha256").update(data).digest("hex")
+export const selectorDigest = checks => hash(JSON.stringify(checks))
+
+export function compareControls(checks) {
+  return checks.map(({capture,selector,slot,tag,attrs,variant}) => {
+    const visible = [...document.querySelectorAll(selector)].filter(el => {
+      if (el.matches('input[type="hidden"],input[type="password"],input[type="email"],input[type="tel"],[autocomplete*="password" i],[autocomplete*="one-time-code" i]')) return false
+      const rect = el.getBoundingClientRect()
+      return rect.width > 0 && rect.height > 0 && getComputedStyle(el).visibility === "visible"
+    })
+    const matches = visible.filter(el => el.localName === tag &&
+      Object.entries(attrs ?? {}).every(([name,value]) => el.getAttribute(name) === value))
+    const differences = visible.map(el => {
+      const changed = Object.keys(attrs ?? {}).filter(name => el.getAttribute(name) !== attrs[name])
+      if (el.localName !== tag) changed.unshift("tag")
+      return changed
+    }).sort((a,b) => a.length - b.length)
+    const player = variant && (document.querySelector('#movie_player .ytp-play-button[aria-label="Play (k)"]') ? "paused"
+      : document.querySelector('#movie_player .ytp-play-button[aria-label="Pause (k)"]') ? "playing" : "unknown")
+    return {capture,slot,selector,visible:visible.length,matches:matches.length,changed:differences[0] ?? ["missing"],
+      ...(variant ? {variant,player,alternate:player !== "unknown" && player !== variant} : {})}
+  })
+}
+
+export function coverage(selectors,trace) {
+  const planned = selectors.length
+  const pending = status => ({status,planned,checked:0,matched:0,alternate:0})
+  if (!planned) return pending("unprofiled")
+  if (trace.status !== "public" || !trace.outline) return pending("unavailable")
+  const rows = trace.comparison
+  if (!Array.isArray(rows)) return pending("unmeasured")
+  if (trace.selectorDigest !== undefined && trace.selectorDigest !== selectorDigest(selectors)) return pending("stale")
+  if (rows.length !== planned || rows.some((row,i) => {
+    const expected = selectors[i]
+    return !row || !Number.isSafeInteger(row.visible) || !Number.isSafeInteger(row.matches) ||
+      row.matches < 0 || row.matches > row.visible || row.selector !== expected.selector || row.slot !== expected.slot ||
+      (row.capture && row.capture !== expected.capture) || row.variant !== expected.variant
+  })) return pending("stale")
+  const active = rows.filter(c => !c.alternate)
+  const matched = active.filter(c => c.matches > 0).length
+  return {status:"compared",planned,checked:active.length,matched,alternate:planned-active.length}
+}
+
 const esc = text => String(text).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;")
 const selectors = {
   craigslist: ["placeholder","search craigslist"],
@@ -45,7 +95,7 @@ export function summarize(folder) {
   if (!sub || sub.startsWith("..") || isAbsolute(sub) || !/^[\dTZ-]+$/.test(sub)) throw new Error("Expected a timestamp directory under .cache/public")
   const evidence = []
   const cards = []
-  for (const {id,url,scope} of sources) {
+  for (const {id,url,scope,selectors} of sources) {
     const dir = join(root,id)
     if (!existsSync(join(dir,"observation.json"))) continue
     const read = name => readFileSync(join(dir,name))
@@ -73,13 +123,23 @@ export function summarize(folder) {
         <p>${summary.elements} elements · ${summary.controls} visible controls · ${summary.scripts} script hashes</p>
         <p class="links"><a href="${id}/rendered.html.txt">Sanitized HTML</a><a href="${id}/resources.json">Asset hashes</a><a href="${id}/elements.json.gz">DOM data</a></p>`
     }
-    if (trace.comparison) {
+    const score = coverage(selectors,trace)
+    summary.selectorCoverage = score
+    if (trace.selectorDigest) summary.selectorDigest = trace.selectorDigest
+    if (score.status === "compared") {
       summary.comparison = trace.comparison
-      const active = trace.comparison.filter(c => !c.alternate)
-      const missing = active.filter(c => !c.matches)
+      const missing = trace.comparison.filter(c => !c.alternate && !c.matches)
       const variant = trace.comparison.find(c => c.player)?.player
-      preview += `<p>${active.length-missing.length} of ${active.length} recorded selectors match visible elements and their recorded attributes.${variant ? " Player state · " + esc(variant) + ". " + (trace.comparison.length-active.length) + " checks belong to the other state." : ""}</p>`
+      preview += `<p>${score.matched} of ${score.checked} recorded selectors match visible elements and their recorded attributes.${variant ? " Player state · " + esc(variant) + ". " + score.alternate + " checks belong to the other state." : ""}</p>`
       if (missing.length) preview += `<ul>${missing.map(c => "<li>" + esc(c.slot) + (c.changed ? " · " + esc(c.changed.join(", ")) : "") + "</li>").join("")}</ul>`
+    } else {
+      const messages = {
+        unprofiled:"No recorded selectors correspond to this page.",
+        unavailable:"No usable public page was captured for comparison.",
+        unmeasured:"This capture did not measure the recorded selectors.",
+        stale:"The recorded selector list has changed since this capture."
+      }
+      preview += "<p>" + messages[score.status] + "</p>"
     }
     evidence.push(summary)
     cards.push(`<article><h2>${id} <small>${esc(status)} · ${esc(httpStatus ?? "no HTTP status")}</small></h2>

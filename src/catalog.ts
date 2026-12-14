@@ -39,9 +39,21 @@ function site(id: string, title: string, category: string, heading: string, prom
 
 export const sites: Site[] = [
   site("craigslist", "craigslist", "Marketplace", "San Francisco · for sale", "search craigslist", `${messaging} post save unsave`, [
-    row("bike", "City bicycle, 54 cm", "Sam Rivera", "Mission District · steel frame with lights and a rear rack. Pickup only.", 14500),
-    row("desk", "Oak writing desk", "Alex Morgan", "Richmond · 42 inches wide. Two drawers, minor scuffs.", 6500),
-    row("chair", "Folding camp chair", "Maya Chen", "Sunset · used once. Canvas seat with a carrying case.", 1800)
+    row("bike", "City bicycle, 54 cm", "Sam Rivera", "Mission District · steel frame with lights and a rear rack. Pickup only. · sfc · for sale", 14500),
+    row("desk", "Oak writing desk", "Alex Morgan", "Richmond · 42 inches wide. Two drawers, minor scuffs. · sfc · for sale · furniture", 6500),
+    row("chair", "Folding camp chair", "Maya Chen", "Sunset · used once. Canvas seat with a carrying case. · sfc · for sale · sporting", 1800),
+    row("picnic", "Picnic at the neighborhood park", "Jules Santos", "Oakland · Dec 18 · Community events and activities. Volunteers meet by the fountain. · eby"),
+    row("garden", "Free herb starts", "Jamie Lee", "Palo Alto · For sale · Farm and garden plants, including basil and mint. · pen"),
+    row("prints", "Screen prints for record sleeves", "Robin Hill", "Santa Cruz · Local design studio offering creative artwork and printing services. · scz", 2800),
+    row("club", "Garden apartment near the ferry", "Casey Quinn", "Sausalito · Housing · Sunny one bedroom with a shared patio. · nby", 265000),
+    row("coffee", "Weekend barista", "Drew Bell", "San Jose · Jobs · Coffee bar shifts with training on Saturdays and Sundays. · sby"),
+    row("sky", "Photo assistant for a stargazing event", "Jesse Ward", "Monterey · Creative gigs · Dec 21 · Set up tripods and help with photos."),
+    row("summer", "Box of jazz records", "Avery Young", "Sacramento · For sale · Eight records, clean sleeves, local pickup. · music", 3200),
+    row("meteor", "Discussion forums for local astronomy", "Kai Silva", "Berkeley · Science and photo groups. Share meteor observations from Dec 14. · eby"),
+    row("aurora", "Night photography classes", "Taylor Moore", "Fresno · Services · Events · Dec 19 · Learn long exposure outdoors.", 2500),
+    row("solar", "Planetarium volunteer shifts", "Parker Lane", "San Francisco · Community · Events on Dec 16 and Dec 17. · sfc"),
+    row("sedan", "Blue hatchback with roof rack", "River Davis", "Sunnyvale · Autos · 2012 compact, service records included. · sby", 470000),
+    row("bread", "Baker looking for early shifts", "Skylar Miles", "Bakersfield · Resumes · Seven years of bread and pastry experience.")
   ], [row("m1", "City bicycle, 54 cm", "Sam Rivera", "Yes, it is still available. Would Saturday work?"), ...inbox.slice(1)]),
   site("linkedin", "LinkedIn", "Social", "Professional feed", "Search people and posts", `${social} friend`, [
     row("lantern", "Hiring a product designer", "Maya Chen", "We are growing the design team at Lantern Labs. The role is remote."),

@@ -153,7 +153,17 @@ export function dnsDocs({row,zones,query,records,readOnly,search,home,session,ex
           <strong>Cloudflare</strong><span>Docs</span>
         </a>
         <nav aria-label="Sections"><a href="#dns-records">${row ? "DNS records" : "Websites"}</a><a href="#reference">Reference</a></nav>
-        <cfdocs-search id="search">${search}</cfdocs-search>
+        <cfdocs-search id="search">
+          <button type="button" class="search-button" aria-label="Search" aria-haspopup="dialog" aria-controls="docs-search" aria-keyshortcuts="Control+K Meta+K">
+            <span class="search-placeholder">Search docs</span><kbd>Ctrl K</kbd>
+          </button>
+          <dialog id="docs-search" aria-labelledby="docs-title">
+            <div><h2 id="docs-title">Search documentation</h2><button type="button" aria-label="Close search">Esc</button></div>
+            <input type="search" aria-label="Search documentation" placeholder="Search DNS documentation" maxlength="120" autocomplete="off">
+            <p role="status" aria-live="polite"></p><ul>${links}</ul>
+          </dialog>
+          <div class="zone-search" role="group" aria-label="Website search">${search}</div>
+        </cfdocs-search>
         <nav aria-label="Practice account">${session}</nav>
       </div>
     </header>

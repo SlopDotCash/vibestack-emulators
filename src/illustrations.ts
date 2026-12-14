@@ -68,6 +68,10 @@ const artwork: Record<string,string> = {
   chair: studio("#c6dfed",stroke("#223942",10,"M137 118L321 240M326 118L155 240M149 49L184 221M326 49L290 221")
     +path("#df693e","M147 48H328L320 126H162Z")+path("#af3f2d","M121 137H348L321 172H154Z")
     +stroke("#e6ac65",4,"M158 62H314")),
+  sedan:studio("#cae7f2",path("#3465a2","M54 158L83 110L138 102L181 57H303L352 105L404 119L428 172L401 196H68Z")
+    +path("#bdd8da","M162 101L191 67H235V101ZM246 67H296L332 101H246Z")
+    +circle(139,195,37,"#252933")+circle(344,195,37,"#252933")+circle(139,195,18,"#bac7cf")+circle(344,195,18,"#bac7cf")
+    +stroke("#1d4258",5,"M175 45H315M196 45V57M291 45V57")),
   sunrise:cover("#ed9074","#458da2","#fff3b3"),
   garden:frame("#add5b2","#295444",flowers),
   prints:record("#f6cf93","#d46445","#365d72"),

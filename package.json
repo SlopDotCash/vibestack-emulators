@@ -13,6 +13,7 @@
     "reference:pages": "node qa/reference.mjs --examples",
     "evidence": "node qa/evidence.mjs",
     "fidelity": "node qa/fidelity.mjs",
+    "gallery": "node qa/gallery.mjs",
     "twins": "node qa/consumer.mjs",
     "test:browser": "vitest run test/browser.test.ts",
     "upstream": "node emulators/catalog.mjs",

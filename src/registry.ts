@@ -68,6 +68,12 @@ export function registry(run: string, query: string, routes = apiRoutes) {
     <tbody>${routes.map(r => `<tr><th scope="row"><a href="/sites/${r.id}/?run=${run}">${r.id}</a></th><td><code>${r.base}</code></td><td>${r.methods.map(m => `<code>${esc(m)}</code>`).join("<br>")}</td></tr>`).join("")}</tbody></table></div>
     <p><a href="/api/providers?run=${run}">Provider routes JSON</a></p>
     <h2>Local API servers</h2>
+    <p>Use <code>node emulators/providers.ts jev --json</code> for Alpha and Eliza routing fixtures. Keep its environment separate from the chat providers.
+    The Jev simulation uses <code>POST /v1/systemone</code> and the test marker <code>jev-key</code>.
+    Clef uses the test account <code>acct-1</code> and marker <code>cf-tok</code>.
+    Set both printed Cloudflare URLs. Alpha reads the gateway route and Eliza reads the API root.
+    The scripted prompts include “Check screen” with an <code>urgent</code> noul question and “Set a 5 minute timer” with a <code>route</code> choice.
+    These return fixed answers without calling a model.</p>
     <p>Run <code>node emulators/providers.ts network --json</code> for The Network. Open its printed origin for job searches, event listings, research feeds, venue searches and map tile examples.
     Use the full client URLs from <code>environment</code> for paths such as <code>/ats/greenhouse</code> and <code>/mcp/jobs</code>.
     Only local fixture queries are supported. No applications, registrations or payments are submitted.

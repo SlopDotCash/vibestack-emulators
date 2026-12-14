@@ -1,0 +1,324 @@
+{
+  "source": "567163064eb15fa9237affc32dcedc3a633824277525524beecf65f142d04cce",
+  "areas": [
+    "sfc",
+    "sby",
+    "eby",
+    "pen",
+    "nby",
+    "scz"
+  ],
+  "nearby": [
+    "bakersfield",
+    "chico",
+    "fresno",
+    "gold country",
+    "hanford",
+    "mendocino co",
+    "merced",
+    "modesto",
+    "monterey",
+    "redding",
+    "reno",
+    "sacramento",
+    "san luis obispo",
+    "santa maria",
+    "stockton",
+    "susanville",
+    "visalia-tulare",
+    "yuba-sutter"
+  ],
+  "sections": [
+    [
+      {
+        "node": 157,
+        "icon": "🌈",
+        "title": "community",
+        "heading": "cl-app-anchor text-only with-emoji heading category-ccc",
+        "links": [
+          [
+            "activities",
+            "artists",
+            "childcare",
+            "classes",
+            "events",
+            "general",
+            "groups",
+            "local news"
+          ],
+          [
+            "lost + found",
+            "missed connections",
+            "musicians",
+            "pets",
+            "politics",
+            "rants & raves",
+            "rideshare",
+            "volunteers"
+          ]
+        ]
+      },
+      {
+        "node": 196,
+        "icon": "🛠",
+        "title": "services",
+        "heading": "cl-app-anchor text-only with-emoji heading category-bbb",
+        "links": [
+          [
+            "automotive",
+            "beauty",
+            "cell / mobile",
+            "computer",
+            "creative",
+            "cycle",
+            "event",
+            "farm + garden",
+            "financial",
+            "health / well",
+            "household"
+          ],
+          [
+            "labor / move",
+            "legal",
+            "lessons",
+            "marine",
+            "pet",
+            "real estate",
+            "skilled trade",
+            "sm biz ads",
+            "travel / vac",
+            "write / ed / tran"
+          ]
+        ]
+      },
+      {
+        "node": 245,
+        "icon": "☕",
+        "title": "discussion forums",
+        "heading": "",
+        "links": [
+          [
+            "apple",
+            "arts",
+            "atheist",
+            "autos",
+            "beauty",
+            "bikes",
+            "celebs",
+            "comp",
+            "cosmos",
+            "diet",
+            "divorce",
+            "dying",
+            "eco",
+            "feedbk",
+            "film",
+            "fixit",
+            "food"
+          ],
+          [
+            "frugal",
+            "gaming",
+            "garden",
+            "haiku",
+            "help",
+            "history",
+            "housing",
+            "jobs",
+            "jokes",
+            "legal",
+            "manners",
+            "marriage",
+            "money",
+            "music",
+            "open",
+            "parent",
+            "pets"
+          ],
+          [
+            "philos",
+            "photo",
+            "politics",
+            "psych",
+            "recover",
+            "religion",
+            "rofo",
+            "science",
+            "spirit",
+            "sports",
+            "super",
+            "tax",
+            "travel",
+            "tv",
+            "vegan",
+            "words",
+            "writing"
+          ]
+        ]
+      }
+    ],
+    [
+      {
+        "node": 356,
+        "icon": "🏠",
+        "title": "housing",
+        "heading": "cl-app-anchor text-only with-emoji heading category-hhh",
+        "links": [
+          [
+            "apts / housing",
+            "housing swap",
+            "office / commercial",
+            "parking / storage",
+            "real estate for sale",
+            "rooms / shared",
+            "rooms wanted",
+            "sublets / temporary",
+            "vacation rentals",
+            "wanted: apts",
+            "wanted: real estate",
+            "wanted: sublet / temp"
+          ]
+        ]
+      },
+      {
+        "node": 386,
+        "icon": "🚗",
+        "title": "autos",
+        "heading": "cl-app-anchor text-only with-emoji heading category-aut",
+        "links": [
+          [
+            "atv / utv / sno",
+            "auto parts",
+            "aviation",
+            "boat parts",
+            "boats",
+            "cars + trucks"
+          ],
+          [
+            "heavy equip",
+            "motorcycle parts",
+            "motorcycles",
+            "rvs + camp",
+            "trailers",
+            "wheels + tires"
+          ]
+        ]
+      },
+      {
+        "node": 417,
+        "icon": "📚",
+        "title": "for sale",
+        "heading": "cl-app-anchor text-only with-emoji heading category-sse",
+        "links": [
+          [
+            "antiques",
+            "appliances",
+            "arts + crafts",
+            "baby + kid",
+            "barter",
+            "beauty + hlth",
+            "bike parts",
+            "bikes",
+            "books",
+            "business",
+            "cds / dvd / vhs",
+            "cell phones",
+            "clothes + acc",
+            "collectibles",
+            "computer parts",
+            "computers",
+            "electronics"
+          ],
+          [
+            "farm + garden",
+            "free",
+            "furniture",
+            "garage sale",
+            "general",
+            "household",
+            "jewelry",
+            "materials",
+            "music instr",
+            "photo + video",
+            "sporting",
+            "tickets",
+            "tools",
+            "toys + games",
+            "video gaming",
+            "wanted"
+          ]
+        ]
+      }
+    ],
+    [
+      {
+        "node": 491,
+        "icon": "🌞",
+        "title": "jobs",
+        "heading": "cl-app-anchor text-only with-emoji heading category-jjj",
+        "links": [
+          [
+            "accounting + finance",
+            "admin / office",
+            "arch / engineering",
+            "art / media / design",
+            "biotech / science",
+            "business / mgmt",
+            "customer service",
+            "education",
+            "etc / misc",
+            "food / bev / hosp",
+            "general labor",
+            "government",
+            "human resources",
+            "legal / paralegal",
+            "manufacturing",
+            "marketing / pr / ad",
+            "medical / health",
+            "nonprofit sector",
+            "real estate",
+            "retail / wholesale",
+            "sales / biz dev",
+            "salon / spa / fitness",
+            "security",
+            "skilled trade / craft",
+            "software / qa / dba",
+            "systems / network",
+            "technical support",
+            "transport",
+            "tv / film / video",
+            "web / info design",
+            "writing / editing"
+          ]
+        ]
+      },
+      {
+        "node": 559,
+        "icon": "🌛",
+        "title": "gigs",
+        "heading": "cl-app-anchor text-only with-emoji heading category-ggg",
+        "links": [
+          [
+            "computer",
+            "creative",
+            "crew",
+            "domestic"
+          ],
+          [
+            "event",
+            "labor",
+            "talent",
+            "writing"
+          ]
+        ]
+      },
+      {
+        "node": 582,
+        "icon": "📎",
+        "title": "resumes",
+        "heading": "cl-app-anchor text-only with-emoji heading category-rrr",
+        "links": []
+      }
+    ]
+  ]
+}

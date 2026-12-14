@@ -6705,6 +6705,32 @@
         ]
       },
       {
+        "node": 42,
+        "par": 30,
+        "ordinal": 2,
+        "tag": "div",
+        "attributes": {
+          "class": "calendar"
+        },
+        "visible": false
+      },
+      {
+        "node": 43,
+        "par": 42,
+        "ordinal": 0,
+        "tag": "a",
+        "attributes": {
+          "class": "cl-app-anchor text-only",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          104.0625,
+          22
+        ],
+        "label": "event calendar"
+      },
+      {
         "node": 121,
         "par": 29,
         "ordinal": 1,
@@ -6713,6 +6739,136 @@
           "class": "center"
         },
         "visible": false
+      },
+      {
+        "node": 122,
+        "par": 121,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "cl-homepage-top-banner"
+        },
+        "visible": false
+      },
+      {
+        "node": 123,
+        "par": 122,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {},
+        "visible": false
+      },
+      {
+        "node": 124,
+        "par": 123,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "location"
+        },
+        "visible": false
+      },
+      {
+        "node": 125,
+        "par": 124,
+        "ordinal": 0,
+        "tag": "button",
+        "attributes": {
+          "class": "bd-button cl-goto-location-picker link-like",
+          "type": "button",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          133.859375,
+          28
+        ],
+        "label": "SF bay area"
+      },
+      {
+        "node": 128,
+        "par": 124,
+        "ordinal": 1,
+        "tag": "div",
+        "attributes": {
+          "class": "cl-subareas"
+        },
+        "visible": false
+      },
+      {
+        "node": 129,
+        "par": 128,
+        "ordinal": 0,
+        "tag": "button",
+        "attributes": {
+          "class": "bd-button text-only cl-subarea-button",
+          "type": "button",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          26,
+          22
+        ],
+        "label": "sfc"
+      },
+      {
+        "node": 141,
+        "par": 123,
+        "ordinal": 1,
+        "tag": "div",
+        "attributes": {
+          "class": "action-buttons"
+        },
+        "visible": false
+      },
+      {
+        "node": 142,
+        "par": 141,
+        "ordinal": 0,
+        "tag": "a",
+        "attributes": {
+          "class": "cl-thumb-anchor cl-goto-favorites unicode-icon",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          44,
+          44
+        ],
+        "label": "faves"
+      },
+      {
+        "node": 146,
+        "par": 141,
+        "ordinal": 1,
+        "tag": "a",
+        "attributes": {
+          "class": "cl-thumb-anchor cl-goto-post unicode-icon",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          44,
+          44
+        ],
+        "label": "post"
+      },
+      {
+        "node": 150,
+        "par": 141,
+        "ordinal": 2,
+        "tag": "a",
+        "attributes": {
+          "class": "cl-thumb-anchor cl-goto-account unicode-icon",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          44,
+          44
+        ],
+        "label": "acct"
       },
       {
         "node": 154,
@@ -6743,6 +6899,21 @@
           "class": "cl-link-table"
         },
         "visible": false
+      },
+      {
+        "node": 157,
+        "par": 156,
+        "ordinal": 0,
+        "tag": "a",
+        "attributes": {
+          "class": "cl-app-anchor text-only with-emoji heading category-ccc",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          208.328125,
+          36
+        ]
       },
       {
         "node": 160,
@@ -6778,6 +6949,402 @@
           71.375,
           23
         ]
+      },
+      {
+        "node": 195,
+        "par": 155,
+        "ordinal": 1,
+        "tag": "div",
+        "attributes": {
+          "class": "cl-link-table"
+        },
+        "visible": false
+      },
+      {
+        "node": 196,
+        "par": 195,
+        "ordinal": 0,
+        "tag": "a",
+        "attributes": {
+          "class": "cl-app-anchor text-only with-emoji heading category-bbb",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          208.328125,
+          36
+        ]
+      },
+      {
+        "node": 244,
+        "par": 155,
+        "ordinal": 2,
+        "tag": "div",
+        "attributes": {
+          "class": "cl-link-table"
+        },
+        "visible": false
+      },
+      {
+        "node": 245,
+        "par": 244,
+        "ordinal": 0,
+        "tag": "a",
+        "attributes": {
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          208.328125,
+          36
+        ]
+      },
+      {
+        "node": 354,
+        "par": 154,
+        "ordinal": 1,
+        "tag": "div",
+        "attributes": {
+          "class": "center"
+        },
+        "visible": false
+      },
+      {
+        "node": 355,
+        "par": 354,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "cl-link-table"
+        },
+        "visible": false
+      },
+      {
+        "node": 356,
+        "par": 355,
+        "ordinal": 0,
+        "tag": "a",
+        "attributes": {
+          "class": "cl-app-anchor text-only with-emoji heading category-hhh",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          205.96875,
+          36
+        ]
+      },
+      {
+        "node": 385,
+        "par": 354,
+        "ordinal": 1,
+        "tag": "div",
+        "attributes": {
+          "class": "cl-link-table"
+        },
+        "visible": false
+      },
+      {
+        "node": 386,
+        "par": 385,
+        "ordinal": 0,
+        "tag": "a",
+        "attributes": {
+          "class": "cl-app-anchor text-only with-emoji heading category-aut",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          205.96875,
+          36
+        ]
+      },
+      {
+        "node": 416,
+        "par": 354,
+        "ordinal": 2,
+        "tag": "div",
+        "attributes": {
+          "class": "cl-link-table"
+        },
+        "visible": false
+      },
+      {
+        "node": 417,
+        "par": 416,
+        "ordinal": 0,
+        "tag": "a",
+        "attributes": {
+          "class": "cl-app-anchor text-only with-emoji heading category-sse",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          205.96875,
+          36
+        ]
+      },
+      {
+        "node": 420,
+        "par": 416,
+        "ordinal": 1,
+        "tag": "div",
+        "attributes": {
+          "class": "link-container"
+        },
+        "visible": false
+      },
+      {
+        "node": 421,
+        "par": 420,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "column"
+        },
+        "visible": false
+      },
+      {
+        "node": 436,
+        "par": 421,
+        "ordinal": 7,
+        "tag": "a",
+        "attributes": {
+          "class": "cl-app-anchor text-only",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          101.890625,
+          23
+        ],
+        "label": "bikes"
+      },
+      {
+        "node": 456,
+        "par": 420,
+        "ordinal": 1,
+        "tag": "div",
+        "attributes": {
+          "class": "column"
+        },
+        "visible": false
+      },
+      {
+        "node": 461,
+        "par": 456,
+        "ordinal": 2,
+        "tag": "a",
+        "attributes": {
+          "class": "cl-app-anchor text-only",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          96.078125,
+          23
+        ],
+        "label": "furniture"
+      },
+      {
+        "node": 477,
+        "par": 456,
+        "ordinal": 10,
+        "tag": "a",
+        "attributes": {
+          "class": "cl-app-anchor text-only",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          96.078125,
+          23
+        ],
+        "label": "sporting"
+      },
+      {
+        "node": 489,
+        "par": 154,
+        "ordinal": 2,
+        "tag": "div",
+        "attributes": {
+          "class": "right"
+        },
+        "visible": false
+      },
+      {
+        "node": 490,
+        "par": 489,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "cl-link-table"
+        },
+        "visible": false
+      },
+      {
+        "node": 491,
+        "par": 490,
+        "ordinal": 0,
+        "tag": "a",
+        "attributes": {
+          "class": "cl-app-anchor text-only with-emoji heading category-jjj",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          134.828125,
+          36
+        ]
+      },
+      {
+        "node": 558,
+        "par": 489,
+        "ordinal": 1,
+        "tag": "div",
+        "attributes": {
+          "class": "cl-link-table"
+        },
+        "visible": false
+      },
+      {
+        "node": 559,
+        "par": 558,
+        "ordinal": 0,
+        "tag": "a",
+        "attributes": {
+          "class": "cl-app-anchor text-only with-emoji heading category-ggg",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          134.828125,
+          36
+        ]
+      },
+      {
+        "node": 581,
+        "par": 489,
+        "ordinal": 2,
+        "tag": "div",
+        "attributes": {
+          "class": "cl-link-table"
+        },
+        "visible": false
+      },
+      {
+        "node": 582,
+        "par": 581,
+        "ordinal": 0,
+        "tag": "a",
+        "attributes": {
+          "class": "cl-app-anchor text-only with-emoji heading category-rrr",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          134.828125,
+          36
+        ]
+      },
+      {
+        "node": 586,
+        "par": 29,
+        "ordinal": 2,
+        "tag": "div",
+        "attributes": {
+          "class": "right"
+        },
+        "visible": false
+      },
+      {
+        "node": 587,
+        "par": 586,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "language-picker bd-combo-box static bd-vStat-valid"
+        },
+        "visible": false
+      },
+      {
+        "node": 588,
+        "par": 587,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "bd-posit-box"
+        },
+        "visible": false
+      },
+      {
+        "node": 589,
+        "par": 588,
+        "ordinal": 0,
+        "tag": "button",
+        "attributes": {
+          "class": "bd-button en",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          74.703125,
+          22
+        ],
+        "label": "english"
+      },
+      {
+        "node": 593,
+        "par": 586,
+        "ordinal": 1,
+        "tag": "div",
+        "attributes": {
+          "class": "cl-link-expando-group expanded"
+        },
+        "visible": false
+      },
+      {
+        "node": 594,
+        "par": 593,
+        "ordinal": 0,
+        "tag": "button",
+        "attributes": {
+          "class": "bd-button text-only",
+          "type": "button",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          108.703125,
+          24
+        ],
+        "label": "nearby cl"
+      },
+      {
+        "node": 596,
+        "par": 593,
+        "ordinal": 1,
+        "tag": "div",
+        "attributes": {
+          "class": "list"
+        },
+        "visible": false
+      },
+      {
+        "node": 597,
+        "par": 596,
+        "ordinal": 0,
+        "tag": "a",
+        "attributes": {
+          "class": "cl-app-anchor text-only",
+          "tabindex": "0"
+        },
+        "visible": true,
+        "size": [
+          73.703125,
+          22
+        ],
+        "label": "bakersfield"
       }
     ],
     "observed": [
@@ -6969,6 +7536,91 @@
         575,
         577,
         579
+      ],
+      [
+        43
+      ],
+      [
+        125
+      ],
+      [
+        129,
+        131,
+        133,
+        135,
+        137,
+        139
+      ],
+      [
+        142
+      ],
+      [
+        146
+      ],
+      [
+        150
+      ],
+      [
+        157
+      ],
+      [
+        196
+      ],
+      [
+        245
+      ],
+      [
+        356
+      ],
+      [
+        386
+      ],
+      [
+        417
+      ],
+      [
+        491
+      ],
+      [
+        559
+      ],
+      [
+        582
+      ],
+      [
+        436
+      ],
+      [
+        461
+      ],
+      [
+        477
+      ],
+      [
+        589
+      ],
+      [
+        594
+      ],
+      [
+        597,
+        599,
+        601,
+        603,
+        605,
+        607,
+        609,
+        611,
+        613,
+        615,
+        617,
+        619,
+        621,
+        623,
+        625,
+        627,
+        629,
+        631
       ]
     ]
   },

@@ -48,7 +48,7 @@ export async function rehearseWebsiteTwins({ baseUrl, sites, exercise, readOnlyS
   return verified;
 }
 
-async function searchWithWalkthrough(page, { url, query, searchLabel, searchName }, walkthrough) {
+async function searchWithWalkthrough(page, { id, url, query, searchLabel, searchName }, walkthrough) {
   const allowedOrigins = [new URL(url).origin];
   const transport = walkthrough.createPlaywrightWalkthroughTransport(page, {
     allowedOrigins, allowSameSiteSubdomains: false, allowNewTabFollow: false, maxConsequence: "stage",
@@ -83,7 +83,8 @@ async function searchWithWalkthrough(page, { url, query, searchLabel, searchName
           }
           const search = observation.controls.filter((item) => !item.disabled);
           const field = search.find((item) => item.label === searchLabel && (item.tag === "input" || item.tag === "textarea"));
-          const submit = search.find((item) => item.label === "Search" && item.tag === "button");
+          const submit = search.find((item) => item.label === "Search" && item.tag === "button" &&
+            (id !== "cloudflare" || item.type === "submit"));
           if (!field || !submit || field.sensitive || field.readOnly) {
             return { action: { kind: "block", reason: "No available search form." } };
           }

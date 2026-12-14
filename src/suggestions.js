@@ -3,6 +3,7 @@ function attachSuggestions(list) {
   const input = list.closest("form,[data-pickup]")?.querySelector("[aria-controls]")
   if (!input || input.getAttribute("aria-controls") !== list.id) return
   const options = Array.from(list.querySelectorAll('[role="option"]'))
+  const taskSearch = input.id === "home-search-bar" ? input.form.querySelector('button[data-testid="searchButton"]') : null
   let active
   function highlight(option) {
     if (active) active.setAttribute("aria-selected","false")
@@ -23,7 +24,7 @@ function attachSuggestions(list) {
     const shown = []
     for (const option of options) {
       const value = option.dataset.search.toLowerCase()
-      option.hidden = shown.length === 6 || !query.every(term => value.includes(term))
+      option.hidden = shown.length === (taskSearch ? 10 : 6) || !query.every(term => value.includes(term))
       if (!option.hidden) shown.push(option)
     }
     highlight()
@@ -38,7 +39,20 @@ function attachSuggestions(list) {
     input.dispatchEvent(new Event("change",{bubbles:true}))
     close()
   }
-  input.addEventListener("input",() => input.value.trim() ? matches() : close())
+  if (taskSearch) {
+    input.addEventListener("focus",() => {
+      if (!input.value.trim()) matches()
+    })
+    taskSearch.addEventListener("click",() => {
+      if (taskSearch.type === "button") input.focus()
+    })
+  }
+  input.addEventListener("input",() => {
+    const query = input.value.trim()
+    if (taskSearch) taskSearch.type = query ? "submit" : "button"
+    if (query) matches()
+    else close()
+  })
   input.addEventListener("blur",event => {
     if (!(event.relatedTarget?.matches("input[type=submit]") && event.relatedTarget.form === input.form)) close()
   })
@@ -54,6 +68,9 @@ function attachSuggestions(list) {
       event.preventDefault()
       event.stopPropagation()
       choose(active)
+    } else if (key === "Enter" && taskSearch?.type === "button") {
+      event.preventDefault()
+      matches()
     } else if (key === "Escape" && !list.hidden) {
       event.preventDefault()
       close()

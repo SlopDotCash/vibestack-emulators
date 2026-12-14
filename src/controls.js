@@ -18,6 +18,8 @@ function activateControl(event) {
   const identity = element.getAttribute("data-submit")
   const form = identity ? document.getElementById(identity) : element.closest("form")
   if (!(form instanceof HTMLFormElement) || form.method !== "post" || form.action !== location.href.split("#")[0]) return
+  if (identity === "cl-browse" && element.hasAttribute("data-query"))
+    form.elements.namedItem("q").value = element.dataset.query
   event.preventDefault()
   form.requestSubmit()
 }

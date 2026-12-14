@@ -1311,6 +1311,376 @@
           71.375,
           23
         ]
+      },
+      {
+        "stage": "home",
+        "slot": "event calendar",
+        "selector": "div.cl-desktop-homepage > div.content > .left > .calendar > a.cl-app-anchor.text-only",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 43,
+        "tag": "a",
+        "attrs": {
+          "class": "cl-app-anchor text-only",
+          "tabindex": "0"
+        },
+        "size": [
+          104.0625,
+          22
+        ],
+        "label": "event calendar"
+      },
+      {
+        "stage": "home",
+        "slot": "location",
+        "selector": "div.cl-desktop-homepage > div.content > .center .cl-homepage-top-banner .location > button.cl-goto-location-picker",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 125,
+        "tag": "button",
+        "attrs": {
+          "class": "bd-button cl-goto-location-picker link-like",
+          "tabindex": "0"
+        },
+        "size": [
+          133.859375,
+          28
+        ],
+        "label": "SF bay area"
+      },
+      {
+        "stage": "home",
+        "slot": "subareas",
+        "selector": "div.cl-desktop-homepage > div.content > .center .cl-subareas > button.cl-subarea-button",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 129,
+        "tag": "button",
+        "attrs": {
+          "class": "bd-button text-only cl-subarea-button",
+          "tabindex": "0"
+        },
+        "size": [
+          26,
+          22
+        ],
+        "many": true,
+        "label": "sfc"
+      },
+      {
+        "stage": "home",
+        "slot": "favorites",
+        "selector": "div.cl-desktop-homepage > div.content .action-buttons > a.cl-thumb-anchor.cl-goto-favorites",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 142,
+        "tag": "a",
+        "attrs": {
+          "class": "cl-thumb-anchor cl-goto-favorites unicode-icon",
+          "tabindex": "0"
+        },
+        "size": [
+          44,
+          44
+        ],
+        "label": "faves"
+      },
+      {
+        "stage": "home",
+        "slot": "post shortcut",
+        "selector": "div.cl-desktop-homepage > div.content .action-buttons > a.cl-thumb-anchor.cl-goto-post",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 146,
+        "tag": "a",
+        "attrs": {
+          "class": "cl-thumb-anchor cl-goto-post unicode-icon",
+          "tabindex": "0"
+        },
+        "size": [
+          44,
+          44
+        ],
+        "label": "post"
+      },
+      {
+        "stage": "home",
+        "slot": "profile shortcut",
+        "selector": "div.cl-desktop-homepage > div.content .action-buttons > a.cl-thumb-anchor.cl-goto-account",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 150,
+        "tag": "a",
+        "attrs": {
+          "class": "cl-thumb-anchor cl-goto-account unicode-icon",
+          "tabindex": "0"
+        },
+        "size": [
+          44,
+          44
+        ],
+        "label": "acct"
+      },
+      {
+        "stage": "home",
+        "slot": "community group",
+        "selector": "div.cl-desktop-homepage > div.content > .center > .categories .cl-link-table > a.category-ccc",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 157,
+        "tag": "a",
+        "attrs": {
+          "class": "cl-app-anchor text-only with-emoji heading category-ccc",
+          "tabindex": "0"
+        },
+        "size": [
+          208.328125,
+          36
+        ]
+      },
+      {
+        "stage": "home",
+        "slot": "services group",
+        "selector": "div.cl-desktop-homepage > div.content > .center > .categories .cl-link-table > a.category-bbb",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 196,
+        "tag": "a",
+        "attrs": {
+          "class": "cl-app-anchor text-only with-emoji heading category-bbb",
+          "tabindex": "0"
+        },
+        "size": [
+          208.328125,
+          36
+        ]
+      },
+      {
+        "stage": "home",
+        "slot": "discussion group",
+        "selector": "div.cl-desktop-homepage > div.content > .center > .categories > .left > .cl-link-table:nth-child(3) > a:first-child",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 245,
+        "tag": "a",
+        "attrs": {
+          "tabindex": "0"
+        },
+        "size": [
+          208.328125,
+          36
+        ]
+      },
+      {
+        "stage": "home",
+        "slot": "housing group",
+        "selector": "div.cl-desktop-homepage > div.content > .center > .categories .cl-link-table > a.category-hhh",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 356,
+        "tag": "a",
+        "attrs": {
+          "class": "cl-app-anchor text-only with-emoji heading category-hhh",
+          "tabindex": "0"
+        },
+        "size": [
+          205.96875,
+          36
+        ]
+      },
+      {
+        "stage": "home",
+        "slot": "autos group",
+        "selector": "div.cl-desktop-homepage > div.content > .center > .categories .cl-link-table > a.category-aut",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 386,
+        "tag": "a",
+        "attrs": {
+          "class": "cl-app-anchor text-only with-emoji heading category-aut",
+          "tabindex": "0"
+        },
+        "size": [
+          205.96875,
+          36
+        ]
+      },
+      {
+        "stage": "home",
+        "slot": "for sale group",
+        "selector": "div.cl-desktop-homepage > div.content > .center > .categories .cl-link-table > a.category-sse",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 417,
+        "tag": "a",
+        "attrs": {
+          "class": "cl-app-anchor text-only with-emoji heading category-sse",
+          "tabindex": "0"
+        },
+        "size": [
+          205.96875,
+          36
+        ]
+      },
+      {
+        "stage": "home",
+        "slot": "jobs group",
+        "selector": "div.cl-desktop-homepage > div.content > .center > .categories .cl-link-table > a.category-jjj",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 491,
+        "tag": "a",
+        "attrs": {
+          "class": "cl-app-anchor text-only with-emoji heading category-jjj",
+          "tabindex": "0"
+        },
+        "size": [
+          134.828125,
+          36
+        ]
+      },
+      {
+        "stage": "home",
+        "slot": "gigs group",
+        "selector": "div.cl-desktop-homepage > div.content > .center > .categories .cl-link-table > a.category-ggg",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 559,
+        "tag": "a",
+        "attrs": {
+          "class": "cl-app-anchor text-only with-emoji heading category-ggg",
+          "tabindex": "0"
+        },
+        "size": [
+          134.828125,
+          36
+        ]
+      },
+      {
+        "stage": "home",
+        "slot": "resumes group",
+        "selector": "div.cl-desktop-homepage > div.content > .center > .categories .cl-link-table > a.category-rrr",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 582,
+        "tag": "a",
+        "attrs": {
+          "class": "cl-app-anchor text-only with-emoji heading category-rrr",
+          "tabindex": "0"
+        },
+        "size": [
+          134.828125,
+          36
+        ]
+      },
+      {
+        "stage": "home",
+        "slot": "bikes",
+        "selector": "div.cl-desktop-homepage > div.content .category-sse + .link-container > .column:nth-child(1) > a:nth-child(8)",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 436,
+        "tag": "a",
+        "attrs": {
+          "class": "cl-app-anchor text-only",
+          "tabindex": "0"
+        },
+        "size": [
+          101.890625,
+          23
+        ],
+        "label": "bikes"
+      },
+      {
+        "stage": "home",
+        "slot": "furniture",
+        "selector": "div.cl-desktop-homepage > div.content .category-sse + .link-container > .column:nth-child(2) > a:nth-child(3)",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 461,
+        "tag": "a",
+        "attrs": {
+          "class": "cl-app-anchor text-only",
+          "tabindex": "0"
+        },
+        "size": [
+          96.078125,
+          23
+        ],
+        "label": "furniture"
+      },
+      {
+        "stage": "home",
+        "slot": "sporting",
+        "selector": "div.cl-desktop-homepage > div.content .category-sse + .link-container > .column:nth-child(2) > a:nth-child(11)",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 477,
+        "tag": "a",
+        "attrs": {
+          "class": "cl-app-anchor text-only",
+          "tabindex": "0"
+        },
+        "size": [
+          96.078125,
+          23
+        ],
+        "label": "sporting"
+      },
+      {
+        "stage": "home",
+        "slot": "language",
+        "selector": "div.cl-desktop-homepage > div.content > .right .language-picker > .bd-posit-box > button.bd-button.en",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 589,
+        "tag": "button",
+        "attrs": {
+          "class": "bd-button en",
+          "tabindex": "0"
+        },
+        "size": [
+          74.703125,
+          22
+        ],
+        "label": "english"
+      },
+      {
+        "stage": "home",
+        "slot": "other areas",
+        "selector": "div.cl-desktop-homepage > div.content > .right .cl-link-expando-group.expanded > button.bd-button",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 594,
+        "tag": "button",
+        "attrs": {
+          "class": "bd-button text-only",
+          "tabindex": "0"
+        },
+        "size": [
+          108.703125,
+          24
+        ],
+        "label": "nearby cl"
+      },
+      {
+        "stage": "home",
+        "slot": "nearby list",
+        "selector": "div.cl-desktop-homepage > div.content > .right .cl-link-expando-group.expanded > .list > a.cl-app-anchor.text-only",
+        "source": "Anonymous Chrome",
+        "capture": "home-craigslist",
+        "node": 597,
+        "tag": "a",
+        "attrs": {
+          "class": "cl-app-anchor text-only",
+          "tabindex": "0"
+        },
+        "size": [
+          73.703125,
+          22
+        ],
+        "many": true,
+        "label": "bakersfield"
       }
     ],
     "youtube": [
@@ -2005,7 +2375,7 @@
         "many": false,
         "adapter": {
           "selector": "button.TRButton-Root[data-testid=searchButton][type=submit]:not([data-submit])",
-          "reason": "The app walkthrough checks native form submission against the exact approved request. The public JavaScript button has no native submitter."
+          "reason": "Taskrabbit’s public search button stays type=button even after typing. The empty local search matches it. A nonempty query prepares the same visible button for native submission before the app checks and approves the exact form request."
         },
         "capture": "home-taskrabbit",
         "node": 143,
@@ -2268,11 +2638,7 @@
         "size": [
           152.46875,
           36
-        ],
-        "adapter": {
-          "selector": "cfdocs-search#search > button.search-button[type=button][aria-label=\"Search Cloudflare\"]",
-          "reason": "The local focus shortcut uses the public homepage name Search Cloudflare. Search remains the separate native submit button for browser agents."
-        }
+        ]
       },
       {
         "stage": "home",

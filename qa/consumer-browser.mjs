@@ -8,8 +8,8 @@ async function checkState(site, run, phase, query = "") {
   assert.deepEqual([state.site, state.run, state.phase, state.query], [site.id, run, phase, query]);
 }
 
-async function submit(page, name, action, story) {
-  const button = await page.waitForSelector('::-p-aria([name="' + name + '"][role="button"])', { visible: true });
+async function submit(page, name, action, story, scope = "") {
+  const button = await page.waitForSelector(scope + '::-p-aria([name="' + name + '"][role="button"])', { visible: true });
   const binding = await button.evaluate((node) => [node.tagName, node.dataset.quint, node.dataset.story]);
   assert.deepEqual(binding, ["BUTTON", action, 'spec/index.md, "Story: ' + story + '"']);
   const [result] = await Promise.all([page.waitForNavigation({ waitUntil: "domcontentloaded" }), button.click()]);
@@ -39,7 +39,7 @@ async function journey(page, site, origin, run) {
   const input = `form[role="search"] [name="${site.search.field}"]`;
   assert.equal(await page.$eval(input, el => el.getAttribute("aria-label")),site.search.label);
   await page.locator(input).fill(query);
-  await submit(page, "Search", "search", "Find and select");
+  await submit(page, "Search", "search", "Find and select", site.id === "cloudflare" ? "form[role=search] " : "");
   await checkState(site, run, "active", query);
   await page.reload({ waitUntil: "domcontentloaded" });
   assert.equal(await page.$eval(input, (field) => field.value), query);
