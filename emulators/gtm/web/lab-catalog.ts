@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { Schema as S } from "effect";
 import { surfaces, type BrowserAction } from "./browser-surfaces.ts";
 
-export const labStory = 'spec/engine/index.md, "Story: Test the marketing plan without provider credits"';
+export const labStory = 'spec/engine/index.md, "Story: Rehearse the plan offline"';
 export const channelActions = {
   like: "Like", save: "Save", rsvp: "Reserve a place",
   edit: "Save changes", archive: "Archive item",

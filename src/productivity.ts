@@ -3,6 +3,7 @@ import { workspaceMark } from "./marks.ts"
 import { mailLabels, type Workspace } from "./workspace.ts"
 
 const paths = {
+  close:"M6 6l12 12M18 6 6 18",
   menu:"M3 6h18M3 12h18M3 18h18",
   search:"M17 17l4 4M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0Z",
   filter:"M3 6h8m4 0h6M3 18h12m4 0h2M3 12h2m4 0h12M11 4v4M5 10v4m10 2v4",
@@ -29,7 +30,8 @@ export function productivitySearch(mail: boolean, field: string, submit: string)
     .replace(">Search</button>",">" + iconText("search","Search") + "</button>")
   if (!mail) return action + field
   const options = `<button type="button" class="search-options-btn" data-testid="search-options-btn" id="searchOptionsBtn" aria-label="Show search options" popovertarget="searchTips">${iconText("filter","Show search options")}</button>`
-  return field.replace(/<input [^>]+>/,input => action + input + options)
+  const close = `<button type="button" class="close-button" aria-label="Close search" title="Close search">${iconText("close","Close search")}</button>`
+  return field.replace(/<input [^>]+>/,input => `${action}<div id="searchBar" class="search-bar input-wrapper" data-testid="search-bar">${input}</div>${close}${options}`)
 }
 
 type Layout = {
@@ -109,7 +111,8 @@ export function productivity({site,state,matches,search,home,body,overlay,flash,
     : filter("",mail ? "Back to inbox" : "Back to calendar").replace("<button ",'<button data-testid="back-to-list" ')
       .replace(/>(Back to [^<]+)<\/button>/,(_text,label:string) => ">" + iconText("back",label) + "</button>")
   const toolbar = `<div class="toolbar" id="toolbar"><div class="toolbar-left">${action}${list ? `<h2>${heading}</h2>` : ""}</div></div>`
-  return `<div class="productivity" data-view="${state.view}">${mast}${sidebar}
-    <main class="main-content" id="mainContent" data-testid="main-content">
+  const skip = mail ? '<nav class="TemplateHeader_headerNav" aria-label="Skip links"><a class="TemplateHeader_headerSkipDesktop" href="#mainContent">Skip to main content</a></nav>' : ""
+  return `<div class="productivity" data-view="${state.view}">${skip}${mast}${sidebar}
+    <main class="main-content" id="mainContent" tabindex="-1" data-testid="main-content">
     ${toolbar}${flash}<div class="content-wrapper workspace" id="contentWrapper"><section>${body}${overlay}</section></div></main></div>`
 }

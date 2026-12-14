@@ -9502,5 +9502,459 @@
         39
       ]
     ]
+  },
+  "home-gmail": {
+    "sha256": "68822f14ea4521714712c730653526d94ee11a938296b689e16f1b1e40156b4d",
+    "records": [
+      {
+        "node": 0,
+        "par": -1,
+        "ordinal": 0,
+        "tag": "html",
+        "attributes": {},
+        "visible": false
+      },
+      {
+        "node": 191,
+        "par": 0,
+        "ordinal": 1,
+        "tag": "body",
+        "attributes": {
+          "class": "page--scroll-tracked page--scrolled-to-top page--scroll-up"
+        },
+        "visible": false
+      },
+      {
+        "node": 192,
+        "par": 191,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "id": "root",
+          "class": "base_main"
+        },
+        "visible": false
+      },
+      {
+        "node": 194,
+        "par": 192,
+        "ordinal": 1,
+        "tag": "gws-header",
+        "attributes": {},
+        "visible": false
+      },
+      {
+        "node": 195,
+        "par": 194,
+        "ordinal": 0,
+        "tag": "header",
+        "attributes": {
+          "class": "TemplateHeader_header"
+        },
+        "visible": true
+      },
+      {
+        "node": 196,
+        "par": 195,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "TemplateHeader_headerContent TemplateHeader_headerDesktopNav"
+        },
+        "visible": false
+      },
+      {
+        "node": 435,
+        "par": 196,
+        "ordinal": 2,
+        "tag": "nav",
+        "attributes": {
+          "class": "TemplateHeader_headerNav"
+        },
+        "visible": true
+      },
+      {
+        "node": 436,
+        "par": 435,
+        "ordinal": 0,
+        "tag": "a",
+        "attributes": {
+          "class": "TemplateHeader_headerSkipDesktop"
+        },
+        "visible": true,
+        "size": [
+          1,
+          20
+        ],
+        "label": "Skip to main content"
+      },
+      {
+        "node": 818,
+        "par": 196,
+        "ordinal": 3,
+        "tag": "div",
+        "attributes": {
+          "class": "TemplateHeader_headerAside TemplateHeader_headerAsideWithSearch"
+        },
+        "visible": false
+      },
+      {
+        "node": 819,
+        "par": 818,
+        "ordinal": 0,
+        "tag": "gws-search-header-trigger",
+        "attributes": {
+          "class": "AiSearchTrigger_searchTrigger"
+        },
+        "visible": false
+      },
+      {
+        "node": 828,
+        "par": 819,
+        "ordinal": 1,
+        "tag": "x-omitted",
+        "attributes": {},
+        "visible": false
+      },
+      {
+        "node": 831,
+        "par": 828,
+        "ordinal": 2,
+        "tag": "div",
+        "attributes": {
+          "class": "search-overlay "
+        },
+        "visible": false
+      },
+      {
+        "node": 832,
+        "par": 831,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "search-container"
+        },
+        "visible": false
+      },
+      {
+        "node": 833,
+        "par": 832,
+        "ordinal": 0,
+        "tag": "gws-ai-search-input",
+        "attributes": {},
+        "visible": false
+      },
+      {
+        "node": 834,
+        "par": 833,
+        "ordinal": 0,
+        "tag": "x-omitted",
+        "attributes": {},
+        "visible": false
+      },
+      {
+        "node": 835,
+        "par": 834,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "wrapper"
+        },
+        "visible": false
+      },
+      {
+        "node": 837,
+        "par": 835,
+        "ordinal": 1,
+        "tag": "div",
+        "attributes": {
+          "class": "container"
+        },
+        "visible": false
+      },
+      {
+        "node": 838,
+        "par": 837,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "container-inner"
+        },
+        "visible": false
+      },
+      {
+        "node": 839,
+        "par": 838,
+        "ordinal": 0,
+        "tag": "form",
+        "attributes": {
+          "role": "search"
+        },
+        "visible": true
+      },
+      {
+        "node": 840,
+        "par": 839,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "search-row"
+        },
+        "visible": false
+      },
+      {
+        "node": 848,
+        "par": 840,
+        "ordinal": 1,
+        "tag": "div",
+        "attributes": {
+          "class": "input-wrapper"
+        },
+        "visible": false
+      },
+      {
+        "node": 849,
+        "par": 848,
+        "ordinal": 0,
+        "tag": "input",
+        "attributes": {
+          "type": "search",
+          "role": "combobox",
+          "autocomplete": "off",
+          "aria-label": "Search",
+          "aria-expanded": "false",
+          "aria-autocomplete": "list",
+          "aria-controls": "search-listbox"
+        },
+        "visible": true,
+        "size": [
+          562,
+          24
+        ],
+        "label": "Search"
+      },
+      {
+        "node": 853,
+        "par": 840,
+        "ordinal": 2,
+        "tag": "button",
+        "attributes": {
+          "class": "close-button",
+          "type": "button",
+          "aria-label": "Close search"
+        },
+        "visible": true,
+        "size": [
+          32,
+          32
+        ],
+        "label": "Close search"
+      }
+    ],
+    "observed": [
+      [
+        436
+      ],
+      [
+        849
+      ],
+      [
+        853
+      ]
+    ]
+  },
+  "home-chase": {
+    "sha256": "4757aa38dbe2c2a15690be915039b550da23d422a316199e150a0c9df74058e0",
+    "records": [
+      {
+        "node": 0,
+        "par": -1,
+        "ordinal": 0,
+        "tag": "html",
+        "attributes": {},
+        "visible": false
+      },
+      {
+        "node": 60,
+        "par": 0,
+        "ordinal": 1,
+        "tag": "body",
+        "attributes": {
+          "id": "hp-root"
+        },
+        "visible": false
+      },
+      {
+        "node": 62,
+        "par": 60,
+        "ordinal": 1,
+        "tag": "div",
+        "attributes": {
+          "class": "foundation_theme cpo_light_semantic_theme"
+        },
+        "visible": false
+      },
+      {
+        "node": 77,
+        "par": 62,
+        "ordinal": 6,
+        "tag": "div",
+        "attributes": {
+          "class": "sc-d7d7e3cb-0 cKJAcg"
+        },
+        "visible": false
+      },
+      {
+        "node": 78,
+        "par": 77,
+        "ordinal": 0,
+        "tag": "a",
+        "attributes": {
+          "class": "lnvp3221vfdbab1 yr1870d1vfdbab0 wmlgtr01vfdbab5 i9bsq6a1vfdbab3 b9jg6a71vfdbab7 p1ri28c1d6nc7e0 sc-bfab4226-0 emqwLN"
+        },
+        "visible": true,
+        "size": [
+          1,
+          1
+        ],
+        "label": "Skip to main content"
+      },
+      {
+        "node": 81,
+        "par": 77,
+        "ordinal": 1,
+        "tag": "header",
+        "attributes": {
+          "class": "sc-3f9fbb01-0 eQsmup"
+        },
+        "visible": true
+      },
+      {
+        "node": 82,
+        "par": 81,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "tieminl4xfda00 m50scbp4xfda01x sc-cbfb06c2-0 dnYstR xgmd2gc4xfda06 q2mp3vb4xfda02 uo86kne4xfda01 "
+        },
+        "visible": false
+      },
+      {
+        "node": 83,
+        "par": 82,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "sc-cbfb06c2-1 ehcUmE"
+        },
+        "visible": false
+      },
+      {
+        "node": 84,
+        "par": 83,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "tieminl4xfda00 m50scbp4xfda01x  xgmd2gc4xfda06 q2mp3vb4xfda02 uo86kne4xfda01 ps7ajg4xfda03 "
+        },
+        "visible": false
+      },
+      {
+        "node": 85,
+        "par": 84,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "tieminl4xfda00 m50scbp4xfda01x  yl4npak4xfda05"
+        },
+        "visible": false
+      },
+      {
+        "node": 86,
+        "par": 85,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "sc-3f9fbb01-1 kuVRvk"
+        },
+        "visible": false
+      },
+      {
+        "node": 87,
+        "par": 86,
+        "ordinal": 0,
+        "tag": "div",
+        "attributes": {
+          "class": "tieminl4xfda00 m50scbp4xfda01x  xgmd2gc4xfda06 q2mp3vb4xfda02 uo86kne4xfda01 ps7ajg4xfda03 "
+        },
+        "visible": false
+      },
+      {
+        "node": 107,
+        "par": 87,
+        "ordinal": 1,
+        "tag": "div",
+        "attributes": {
+          "class": "tieminl4xfda00 rm88kbb4xfda013  yl4npak4xfda05"
+        },
+        "visible": false
+      },
+      {
+        "node": 108,
+        "par": 107,
+        "ordinal": 0,
+        "tag": "nav",
+        "attributes": {
+          "class": "sc-bf5a55d1-3 kTJISB"
+        },
+        "visible": true
+      },
+      {
+        "node": 109,
+        "par": 108,
+        "ordinal": 0,
+        "tag": "ul",
+        "attributes": {
+          "class": "sc-bf5a55d1-4 jjaBcm",
+          "role": "menubar"
+        },
+        "visible": true
+      },
+      {
+        "node": 149,
+        "par": 109,
+        "ordinal": 3,
+        "tag": "li",
+        "attributes": {
+          "role": "none"
+        },
+        "visible": true
+      },
+      {
+        "node": 150,
+        "par": 149,
+        "ordinal": 0,
+        "tag": "a",
+        "attributes": {
+          "class": "lnvp3221vfdbab1 yr1870d1vfdbab0 wmlgtr01vfdbab5 i9bsq6a1vfdbab3 b9jg6a71vfdbab7 p1ri28c1d6nc7e0 xpins-click chaseanalytics-track-link sc-bf5a55d1-2 fASFND",
+          "type": "link",
+          "role": "menuitem"
+        },
+        "visible": true,
+        "size": [
+          20,
+          26
+        ],
+        "label": "Search"
+      }
+    ],
+    "observed": [
+      [
+        78
+      ],
+      [
+        150
+      ]
+    ]
   }
 }

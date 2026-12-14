@@ -86,6 +86,17 @@ async function open(id: string) {
 // spec/index.md, "Story: Enter a simulation"
 test("Billworld inbox filters, reads and stars the same thread in Chromium and the Gmail API", async () => {
   await open("gmail")
+  const skip = await page.$('nav.TemplateHeader_headerNav > a.TemplateHeader_headerSkipDesktop')
+  await skip!.press("Enter")
+  expect(await page.evaluate(() => document.activeElement?.id)).toBe("mainContent")
+  const combo = '.search-row .input-wrapper > input#searchInput[aria-controls="search-listbox"]'
+  await page.locator(combo).fill("itinerary")
+  await page.waitForSelector("#search-listbox [role=option]:not([hidden])",{visible:true})
+  await page.click('button.close-button[aria-label="Close search"]')
+  expect(await page.$eval(combo,node => (node as HTMLInputElement).value)).toBe("")
+  expect(await page.$eval(combo,node => node.getAttribute("aria-expanded"))).toBe("false")
+  expect(await page.evaluate(() => document.activeElement?.id)).toBe("searchInput")
+  expect(await state()).toMatchObject({query:"",history:[]})
   const query = 'from:sam.rivera@example.test subject:"Revised itinerary" is:unread'
   const search = async (text: string) => {
     await button("Search","search")
@@ -298,6 +309,12 @@ test("Billworld practice keeps payment reviews reversible and messages local", a
   expect(await page.$eval(".demo-banner",el => el.textContent)).toContain("No real money moves")
   expect(await page.$$("script,iframe,input[type=password],input[autocomplete=one-time-code]")).toHaveLength(0)
   expect(await page.$$("#paybills-accordion-wrap button")).toHaveLength(3)
+  const skip = await page.$('a[href="#practice-bills"]')
+  await skip!.press("Enter")
+  expect(await page.evaluate(() => document.activeElement?.id)).toBe("practice-bills")
+  const search = await page.$('ul[role=menubar] [role=menuitem][aria-label=Search]')
+  await search!.press("Enter")
+  expect(await page.evaluate(() => document.activeElement?.id)).toBe("payee-search-input-box")
   await page.locator('#payee-search-input-box[aria-label="Search"]').fill("Electric")
   await activate("Search","search")
   expect(await page.$$("#paybills-accordion-wrap button")).toHaveLength(1)

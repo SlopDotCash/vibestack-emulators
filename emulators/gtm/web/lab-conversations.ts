@@ -94,7 +94,6 @@ function messages(site: Site, path: string, entries: Entry[], stopped: boolean) 
     site.id === "discord" ? "Direct Messages" : "Repository notifications";
   return `<h2>${title}</h2><section role="log" aria-label="${site.id === "x" ? "DM history" : "Sent messages"}">
     <article><small>Maya Ortiz · @maya_ortiz</small><p>Can you share the workshop time?</p></article>${rows.join("")}</section>
-    <p>Only @maya_ortiz has requested a direct response. Every submission opens a local review.</p>
     ${messageForm(site, path, stopped)}`;
 }
 
@@ -142,7 +141,6 @@ export function conversationPage(site: Site, route: string, query: URLSearchPara
     if (discord) {
       const rows = filtered.map(item => `<li id="chat-messages-${item.id}"><strong>${html(item.author)}</strong><p>${html(item.body)}</p></li>`);
       return frame(`<h2>Build room</h2>${searchBar}<ol role="log" aria-label="Build room messages">${rows.join("") || "<li>No results</li>"}</ol>
-        <p>Thread questions are public to this room. Send private workshop details in Direct Messages.</p>
         ${link(prefix + row.mail, "Open Maya’s conversation")}`);
     }
     const form = submit(prefix + path, "Compose post", input(gh ? "Discussion body" : "New post",

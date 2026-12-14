@@ -159,7 +159,10 @@ ytd-app yt-page-header-view-model .clip-avatar { width:160px; height:160px; font
 .short-app .search input { border:0; border-radius:24px 0 0 24px; padding:11px 18px; font-size:15px; }
 .short-app .search button { border-radius:0 24px 24px 0; background:#252525; font-size:15px; padding:11px 18px; }
 .short-app .chips { gap:12px; margin:18px 0; }
-.short-app .chips button { color:#eee; background:#222; border-radius:8px; padding:8px 15px; height:36px; font-size:15px; }
+.short-app .chips [data-testid=tux-web-interaction-container] { background:#222; color:#eee; padding:9px; border-radius:8px; }
+.short-app .chips [data-testid=tux-web-interaction-container]:has([aria-pressed=true]) { background:#eee; }
+.short-app .chips button { position:relative; display:flex; align-items:center; justify-content:center; color:inherit; background:transparent; padding:0 6px; min-width:32px; font:400 14px/18.2px TikTokFont,Arial,Tahoma,sans-serif; }
+.short-app .chips button::before { position:absolute; content:""; inset:-9px; border-radius:8px; }
 .short-app .chips button[aria-pressed=true] { background:#eee; color:#161823; }
 .short-app #explore-item-list { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:24px 16px; }
 .short-app [data-e2e=explore-waterfall-static-cover] { border-radius:8px; overflow:hidden; aspect-ratio:3/4; }
@@ -229,7 +232,7 @@ ytd-app yt-page-header-view-model .clip-avatar { width:160px; height:160px; font
   .short-app .tt-buttons [data-e2e=follow-button] { width:90px; }
   .short-app .tt-tabs [role=tab] { width:50%; }
   .short-app .chips { gap:8px; }
-  .short-app .chips button { padding-inline:10px; }
+  .short-app .chips button { padding-inline:2px; }
   ytd-app ytd-masthead #container { display:flex; flex-wrap:wrap; padding:0 12px; }
   ytd-app ytd-masthead yt-searchbox { order:3; width:100%; }
   ytd-app #end { flex-wrap:wrap; gap:6px; }

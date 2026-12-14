@@ -17,6 +17,10 @@ main:has(.billdesk) { padding-top:22px; }
 .billdesk .water { background:#e0efff; color:#255b8b; }
 .billdesk .fiber { background:#ede6fc; color:#6b4196; }
 .billdesk .demo-banner { margin-top:22px; padding:16px 20px; border-radius:12px; background:#f5e2b3; color:#513910; }
+.billdesk .cKJAcg a:not(:focus) { clip-path:inset(50%); width:1px; height:1px; }
+.billdesk .demo-banner [role=menubar] { margin-left:auto; }
+.billdesk .demo-banner [role=none] { border:0; padding:0; }
+.billdesk .demo-banner [role=menuitem] { color:inherit; display:flex; align-items:center; width:20px; height:26px; }
 .billdesk .bill-tools { gap:22px; margin:22px 0; }
 .billdesk .bill-tools a { color:var(--accent); font-weight:600; text-decoration:underline; text-underline-offset:4px; }
 .billdesk .search { max-width:410px; margin-left:auto; flex-wrap:nowrap; min-width:0; gap:6px; }

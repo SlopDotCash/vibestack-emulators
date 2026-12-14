@@ -241,24 +241,26 @@
   "gmail": {
     "tag": "input",
     "attrs": {
-      "type": "text",
+      "type": "search",
       "id": "searchInput",
       "class": "search-input",
       "placeholder": "Search mail",
       "data-testid": "search-input",
-      "autocomplete": "off"
+      "autocomplete": "off",
+      "role": "combobox",
+      "aria-expanded": "false",
+      "aria-autocomplete": "list",
+      "aria-controls": "search-listbox"
     },
     "wrappers": [
       {
-        "id": "searchBar",
-        "class": "search-bar",
-        "data-testid": "search-bar"
+        "class": "search-row"
       },
       {
         "class": "top-bar-center"
       }
     ],
     "form": {},
-    "evidence": "Billworld WebArena Infinity emulator. Private Gmail pages were not accessed."
+    "evidence": "Billworld mailbox with the public Google Workspace Gmail page’s accessible search attributes. No signed-in mailbox was used."
   }
 }

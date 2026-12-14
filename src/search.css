@@ -49,7 +49,7 @@ form[hidden] { display:none; }
 .cl-desktop-homepage .content>.left,.cl-desktop-homepage .content>.right { background:#eee; border-inline:1px solid #ccc; text-align:center; }
 .cl-desktop-homepage .content>.left { padding:6px 8px 12px; }
 .craigslist .logo-post-group h1 { font:32px/36px "Times New Roman",serif; color:#808; letter-spacing:0; white-space:nowrap; }
-.cl-desktop-homepage .logo-post-group .cl-goto-post { display:inline-flex; color:#090; background:white; font-size:19px; padding:5px 8px; margin:16px 0 21px; text-decoration:none; }
+.cl-desktop-homepage .logo-post-group .cl-goto-post { display:inline-flex; justify-content:center; min-width:6.67em; color:#090; background:white; font-size:19px; padding:5px 8px; margin:16px 0 21px; text-decoration:none; }
 .cl-desktop-homepage .logo-post-group .cl-goto-post:before { content:"✎"; margin-right:4px; }
 .cl-desktop-homepage form.search { min-width:0; flex-wrap:nowrap; gap:0; position:relative; background:white; border:1px solid #ccc; border-radius:4px; height:30px; }
 .craigslist .cl-desktop-homepage .search > div.left { flex:1 1 auto; max-width:none; }

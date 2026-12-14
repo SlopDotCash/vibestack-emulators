@@ -29,8 +29,8 @@ function fieldContract(id) {
   const item = original.get(id)
   return fieldCheck(item) ?? profiles.fields[id]
 }
-async function measure(page,selector,levels) {
-  return page.evaluate(({selector,levels}) => {
+async function measure(page,selector,levels,keyboardOnly = false) {
+  return page.evaluate(({selector,levels,keyboardOnly}) => {
     const nodes = [...document.querySelectorAll(selector)].filter(el => {
       const {width,height} = el.getBoundingClientRect()
       return width > 0 && height > 0 && getComputedStyle(el).visibility !== "hidden"
@@ -47,10 +47,34 @@ async function measure(page,selector,levels) {
     for (let n=0;n<levels && next;n++,next=next.parentElement) ancestors.push(element(next))
     const box = el.getBoundingClientRect()
     const css = getComputedStyle(el)
-    return {count:nodes.length,...element(el),ancestors,controlText:el.localName === "button" ? el.innerText.trim() : undefined,
+    const targets = nodes.filter(node => node.matches('button,input,select,textarea,a[href],[role=button],[role=link],[role=tab],[role=menuitem]'))
+    const failed = []
+    const positions = new Map()
+    for (const [index,node] of targets.entries()) {
+      if (node.matches(":disabled,[aria-disabled=true]") || node.closest("[inert]")) {
+        failed.push({index,reason:"inactive"})
+        continue
+      }
+      if (keyboardOnly) {
+        node.focus({preventScroll:true})
+        if (node.tabIndex < 0 || document.activeElement !== node) failed.push({index,reason:"focus"})
+        node.blur()
+        continue
+      }
+      for (let parent=node.parentElement;parent;parent=parent.parentElement) {
+        if (!positions.has(parent) && (parent.scrollWidth > parent.clientWidth || parent.scrollHeight > parent.clientHeight))
+          positions.set(parent,[parent.scrollLeft,parent.scrollTop])
+      }
+      node.scrollIntoView({behavior:"instant",block:"center",inline:"center"})
+      const {x,y,width,height} = node.getBoundingClientRect()
+      const target = document.elementFromPoint(x + width/2,y + height/2)
+      if (!node.contains(target)) failed.push({index,reason:"covered",hit:target?.localName,id:target?.id})
+    }
+    for (const [parent,[left,top]] of positions) parent.scrollTo({behavior:"instant",left,top})
+    return {count:nodes.length,...element(el),ancestors,interaction:{method:keyboardOnly ? "keyboard" : "pointer",tested:targets.length,failed},controlText:el.localName === "button" ? el.innerText.trim() : undefined,
       label:el.getAttribute("aria-label") || el.innerText?.trim() || el.getAttribute("placeholder"),
       size:[box.width,box.height],fontSize:css.fontSize,lineHeight:css.lineHeight}
-  },{selector,levels})
+  },{selector,levels,keyboardOnly})
 }
 function compare(row,slot,actual,reference) {
   const failures = []
@@ -61,6 +85,7 @@ function compare(row,slot,actual,reference) {
   if (reference.many) {
     if (!actual.count) failures.push({field:"count",expected:"positive",actual:actual.count})
   } else expect("count",1,actual.count)
+  if (actual.interaction?.failed.length) failures.push({field:actual.interaction.method,blocked:actual.interaction.failed})
   if (reference.tag) expect("tag",reference.tag,actual.tag)
   if (reference.label) expect("label",reference.label,actual.label)
   for (const [attr,value] of Object.entries(reference.attrs ?? {})) expect(attr,value,actual.attrs?.[attr])
@@ -104,7 +129,7 @@ async function inspect(page,site,origin) {
   const checks = async stage => {
     for (const anchor of profiles.controls[id] ?? []) {
       if (anchor.stage !== stage) continue
-      const original = await measure(page,anchor.selector,0)
+      const original = await measure(page,anchor.selector,0,anchor.keyboardOnly)
       if (anchor.creatorLabel) {
         assert.equal(id,"tiktok")
         assert.equal(anchor.slot,"follow")
@@ -206,7 +231,10 @@ try {
   for (const site of sites) await inspect(page,site,server.origin)
   const controls = report.flatMap(row => row.controls)
   const counts = {sites:report.length,sitesWithChecks:report.filter(r => r.controls.length).length,fields:controls.filter(c => c.slot === "search field").length,
-    controls:controls.length,archivedNodes:seen.size,documentedAdaptations:controls.filter(c => c.adaptation).length,unexpectedMismatches:issues.length,geometryOrTypeDifferences:controls.filter(c => c.differences.length).length}
+    controls:controls.length,archivedNodes:seen.size,
+    pointerTargets:controls.reduce((n,c) => n + (c.actual.interaction?.method === "pointer" ? c.actual.interaction.tested : 0),0),
+    keyboardTargets:controls.reduce((n,c) => n + (c.actual.interaction?.method === "keyboard" ? c.actual.interaction.tested : 0),0),
+    documentedAdaptations:controls.filter(c => c.adaptation).length,unexpectedMismatches:issues.length,geometryOrTypeDifferences:controls.filter(c => c.differences.length).length}
   mkdirSync(root,{recursive:true})
   writeFileSync(resolve(root,"fidelity.json"),JSON.stringify({version:1,browser:await browser.version(),counts,captures:profiles.captures,report,errors},null,2)+"\n")
   process.stdout.write(JSON.stringify(counts)+"\n")
@@ -221,8 +249,11 @@ try {
   assert.equal(controls.filter(c => c.capture === "calendar-widget").length,19)
   for (const [capture,count] of [["yt-search",11],["yt-watch",12],["yt-idle",2],["yt-public",5],["tt-public",11],["sp-search",9]])
     assert.equal(controls.filter(c => c.capture === capture).length,count)
-  assert.ok(counts.fields >= 9 && counts.sitesWithChecks >= 15 && counts.controls >= 196)
-  assert.ok(controls.filter(c => c.capture).length >= 176)
+  assert.equal(controls.filter(c => c.capture === "home-gmail").length,3)
+  assert.equal(controls.filter(c => c.capture === "home-chase").length,2)
+  assert.ok(counts.fields >= 9 && counts.sitesWithChecks === 17 && counts.controls >= 201)
+  assert.ok(counts.pointerTargets > 0 && counts.keyboardTargets >= 2)
+  assert.ok(controls.filter(c => c.capture).length >= 181)
   assert.equal(controls.length,counts.fields + Object.values(profiles.controls).flat().length)
 } finally {
   await browser?.close()

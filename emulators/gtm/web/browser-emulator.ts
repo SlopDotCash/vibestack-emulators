@@ -34,11 +34,13 @@ const bind = `data-story="${html(story)}" data-quint="rehearse"`;
 const page = (res: ServerResponse, status: number, content: string) => {
   sendHtml(res, status, `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>AutoGTM rehearsal</title>
   <meta name="viewport" content="width=device-width, initial-scale=1"><style>
-  body{background:#f6f6f2;color:#182426;font:16px/1.5 system-ui;margin:auto;max-width:48rem;padding:1.5rem}
-  nav,form,article{background:white;padding:1.5rem;border:1px solid #c6d3cf;border-radius:1rem;margin-top:1rem}
-  nav{display:flex;gap:.8rem;flex-wrap:wrap}label{display:block;margin-bottom:1rem}button,input,textarea,select{box-sizing:border-box;font:inherit;padding:.6rem;width:100%;border:1px solid #8f9e9a;border-radius:.4rem}
-  textarea{min-height:10rem}button{background:#125d52;color:white;cursor:pointer}a{color:#125d52}p{overflow-wrap:anywhere;white-space:pre-wrap}
-  </style></head><body><header><strong>AutoGTM · Rehearsal</strong> / Local simulation only</header><main ${bind}>${content}</main></body></html>`, {
+  :root{--background:#f6f7fb;--card:#fff;--foreground:#191b30;--quiet:#62677e;--border:#e3e5ee;--primary:#5044d9;--accent:#eeedff}
+  body{background:var(--background);color:var(--foreground);font:.9rem/1.5 ui-sans-serif,system-ui,sans-serif;margin:auto;max-width:48rem;padding:1.5rem}
+  nav,form,article{background:var(--card);padding:1.5rem;border:1px solid var(--border);border-radius:1rem;margin-top:1rem}
+  nav{display:flex;gap:.8rem;flex-wrap:wrap}label{display:block;margin-bottom:1rem;font-weight:600}button,input,textarea,select{box-sizing:border-box;font:inherit;padding:.55rem .75rem;width:100%;border:1px solid var(--border);border-radius:.6rem}
+  textarea{min-height:10rem}button{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:600;cursor:pointer}a{color:var(--primary)}p{overflow-wrap:anywhere;white-space:pre-wrap}
+  header strong{font-size:1.25rem;letter-spacing:-.05em}.pill{display:inline-block;margin-left:.5rem;padding:.2rem .6rem;border-radius:2rem;background:var(--accent);color:var(--primary);font-size:.78rem;font-weight:600}
+  </style></head><body><header><strong>AutoGTM</strong><span class="pill">Rehearsal</span></header><main ${bind}>${content}</main></body></html>`, {
     "cache-control": "no-store",
     "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
     "access-control-allow-origin": "http://127.0.0.1:" + String(res.socket?.localPort),
@@ -49,7 +51,7 @@ const page = (res: ServerResponse, status: number, content: string) => {
 
 function outcome(res: ServerResponse, state: BrowserOutcome["state"], text: string, delivery?: Delivery, replayed = false, status = 200) {
   const metrics = delivery?.metrics;
-  const stats = metrics ? `<p data-spend="${metrics.spentCents}" data-clicks="${metrics.clicks}" data-impressions="${metrics.impressions}">Simulated delivery · ${metrics.impressions} impressions · ${metrics.clicks} clicks · ${metrics.spentCents} cents</p>` : "";
+  const stats = metrics ? `<p data-spend="${metrics.spentCents}" data-clicks="${metrics.clicks}" data-impressions="${metrics.impressions}">${metrics.impressions} impressions · ${metrics.clicks} clicks · ${metrics.spentCents} cents</p>` : "";
   page(res, status, `<h1>${state}</h1><article role="status" data-state="${state}" data-hash="${delivery?.hash ?? ""}" data-replayed="${replayed}">
     <p data-text>${html(text)}</p><output aria-label="Receipt">${delivery?.receipt ?? ""}</output>${stats}</article>`);
 }
@@ -201,7 +203,7 @@ function serve(req: ParsedRequest, res: ServerResponse, state: State) {
         ["press", "directory", "newswire"].includes(id) ? "submit" : "message";
       return `<a href="/action/${id}/${kind}">${html(info.label)}</a>`;
     });
-    return page(res, 200, `<h1>Channel lab</h1><p>Use fictional data. The demo product and operator share one inbox.</p><a href="/inbox">Open inbox</a><nav>${navigation.join("")}</nav>`);
+    return page(res, 200, `<h1>Channel lab</h1><a href="/inbox">Open inbox</a><nav>${navigation.join("")}</nav>`);
   }
   const scope = req.query.scope ?? demoScope;
   if (!/^[a-f0-9]{64}$/.test(scope)) return outcome(res, "rejected", "Invalid scope", undefined, false, 400);

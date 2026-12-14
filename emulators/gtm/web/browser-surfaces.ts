@@ -27,7 +27,7 @@ export type BrowserOutcome = {
   artifact?: Creative;
 };
 
-export const story = 'spec/engine/index.md, "Story: Rehearse channel actions in the browser"';
+export const story = 'spec/engine/index.md, "Story: Rehearse a channel in the browser"';
 export const scenarios: readonly BrowserScenario[] = ["silent", "positive", "negative", "stop", "bounce", "timeout", "takeover", "reject"];
 export const accountStates: readonly AccountState[] = ["ready", "expired", "challenge", "locked", "throttled"];
 

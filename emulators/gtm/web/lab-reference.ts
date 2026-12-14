@@ -81,7 +81,7 @@ export function referencePage(id: string, query: URLSearchParams) {
     @media(max-width:600px){#qa-tools{font-size:10px;bottom:0}.foot{bottom:34px!important}}
     ${backdrop(row)}</style>`;
   let body = row.html.replaceAll('data-qa-nav=""', () => bind)
-    .replace(/<p class="destination">.*?<\/p>/, () => `<p class="destination">Offline example · <a id="qa-continue" href="${root}compose/enterprise" ${bind}>Review fictional inquiry</a></p>`)
+    .replace(/<p class="destination">.*?<\/p>/, () => `<p class="destination"><a id="qa-continue" href="${root}compose/enterprise" ${bind}>Review fictional inquiry</a></p>`)
     .replace("This form sends an email to the Alpha team.", "These sample fields are locked. No email will be sent.")
     .replace("</head>", () => style + "</head>")
     .replace("</body>", () => controls + "</body>");

@@ -3118,6 +3118,107 @@
           76
         ]
       }
+    ],
+    "gmail": [
+      {
+        "slot": "skip navigation",
+        "stage": "home",
+        "capture": "home-gmail",
+        "source": "Public product page • https://workspace.google.com/products/gmail/",
+        "node": 436,
+        "selector": "nav.TemplateHeader_headerNav > a.TemplateHeader_headerSkipDesktop",
+        "tag": "a",
+        "attrs": {
+          "class": "TemplateHeader_headerSkipDesktop"
+        },
+        "label": "Skip to main content",
+        "size": [
+          1,
+          20
+        ],
+        "keyboardOnly": true
+      },
+      {
+        "slot": "public search",
+        "stage": "home",
+        "capture": "home-gmail",
+        "source": "Public product page • https://workspace.google.com/products/gmail/",
+        "node": 849,
+        "selector": "form[role=search] .search-row > .input-wrapper > input[type=search][role=combobox]",
+        "tag": "input",
+        "attrs": {
+          "type": "search",
+          "role": "combobox",
+          "autocomplete": "off",
+          "aria-label": "Search",
+          "aria-autocomplete": "list",
+          "aria-expanded": "false",
+          "aria-controls": "search-listbox"
+        },
+        "label": "Search",
+        "size": [
+          562,
+          24
+        ]
+      },
+      {
+        "slot": "close search",
+        "stage": "home",
+        "capture": "home-gmail",
+        "source": "Public product page • https://workspace.google.com/products/gmail/",
+        "node": 853,
+        "selector": "form[role=search] .search-row > button.close-button[type=button][aria-label=\"Close search\"]",
+        "tag": "button",
+        "attrs": {
+          "class": "close-button",
+          "type": "button",
+          "aria-label": "Close search"
+        },
+        "label": "Close search",
+        "size": [
+          32,
+          32
+        ]
+      }
+    ],
+    "chase": [
+      {
+        "slot": "skip navigation",
+        "stage": "home",
+        "capture": "home-chase",
+        "source": "Public product page • https://www.chase.com",
+        "node": 78,
+        "selector": "div.foundation_theme.cpo_light_semantic_theme > div.cKJAcg > a.emqwLN",
+        "tag": "a",
+        "attrs": {
+          "class": "lnvp3221vfdbab1 yr1870d1vfdbab0 wmlgtr01vfdbab5 i9bsq6a1vfdbab3 b9jg6a71vfdbab7 p1ri28c1d6nc7e0 sc-bfab4226-0 emqwLN"
+        },
+        "label": "Skip to main content",
+        "size": [
+          1,
+          1
+        ],
+        "keyboardOnly": true
+      },
+      {
+        "slot": "search shortcut",
+        "stage": "home",
+        "capture": "home-chase",
+        "source": "Public product page • https://www.chase.com",
+        "node": 150,
+        "selector": "ul.jjaBcm[role=menubar] > li[role=none] > a.fASFND[role=menuitem][type=link]",
+        "tag": "a",
+        "attrs": {
+          "class": "lnvp3221vfdbab1 yr1870d1vfdbab0 wmlgtr01vfdbab5 i9bsq6a1vfdbab3 b9jg6a71vfdbab7 p1ri28c1d6nc7e0 xpins-click chaseanalytics-track-link sc-bf5a55d1-2 fASFND",
+          "role": "menuitem",
+          "type": "link"
+        },
+        "label": "Search",
+        "size": [
+          20,
+          26
+        ]
+      }
     ]
   },
   "captures": {
@@ -3424,6 +3525,36 @@
         1440,
         900
       ]
+    },
+    "home-gmail": {
+      "site": "gmail",
+      "url": "https://workspace.google.com/products/gmail/",
+      "at": "2026-12-14T11:50:42.400Z",
+      "browser": "Chrome/158.0.8127.108",
+      "status": 200,
+      "sha256": "68822f14ea4521714712c730653526d94ee11a938296b689e16f1b1e40156b4d",
+      "nodes": 12665,
+      "screen": "066f6beeafff920c1169957ff6b629acad7f43e2b6848e511e0c8bcf111987c1",
+      "viewport": [
+        1440,
+        900
+      ],
+      "entry": "gmail"
+    },
+    "home-chase": {
+      "site": "chase",
+      "url": "https://www.chase.com",
+      "at": "2026-12-14T11:47:37.125Z",
+      "browser": "Chrome/158.0.8127.108",
+      "status": 200,
+      "sha256": "4757aa38dbe2c2a15690be915039b550da23d422a316199e150a0c9df74058e0",
+      "nodes": 1436,
+      "screen": "f09d94b904028f42ac010ca1f9b034753f5a803471e84ac41b4d9d414f1a5178",
+      "viewport": [
+        1440,
+        900
+      ],
+      "entry": "chase"
     }
   }
 }

@@ -111,6 +111,6 @@ export function eventCard(site: Site, item: Article, entries: Entry[], detail: b
     <p>${html(item.body)}</p><p class="meta">Guests registered · ${registered ? 9 : 8} of 12</p>${discussion}
     ${detail ? `<form method="post" action="/${site.id}/review/rsvp">
     <input type="hidden" name="target" value="${id}"><input type="hidden" name="body" value="${action}">
-    <p>Fictional adult with a current invitation · ${registered ? "Going" : "Not registered"}</p>
+    <p class="pill${registered ? " ok" : ""}" title="Invited guest">${registered ? "Going" : "Not registered"}</p>
     <button type="submit" ${binding}>${action}</button></form>` : ""}</article>`;
 }

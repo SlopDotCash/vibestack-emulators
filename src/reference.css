@@ -85,7 +85,7 @@ body:has(> .cf-reference) { background:#141414; }
 .cf-reference cfdocs-search { display:flex; align-items:center; border:1px solid var(--line); border-radius:8px; margin-left:auto; min-width:0; }
 .cf-reference input { border-radius:6px; border:1px solid var(--line); background:#101010; color:var(--text); padding:6px 12px; }
 .cf-reference input::placeholder { color:#aaa6a1; }
-.cf-reference .search-button { position:relative; display:block; width:32px; height:34px; background:transparent; }
+.cf-reference .search-button { position:relative; display:block; width:38px; height:38px; background:transparent; }
 .cf-reference .search-button::before,.cf-reference .search-button::after { content:""; position:absolute; border:1.5px solid var(--muted); border-radius:50%; width:11px; height:11px; left:11px; top:10px; }
 .cf-reference .search-button::after { width:6px; height:0; left:22px; top:22px; border-width:1px; border-radius:0; transform:rotate(45deg); }
 .cf-reference .search-placeholder { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }

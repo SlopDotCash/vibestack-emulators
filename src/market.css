@@ -8,7 +8,7 @@
 .task-nav,.ride-header,.ic-top { display:flex; align-items:center; justify-content:space-between; gap:18px; }
 .task-nav { width:min(1136px,92vw); margin:auto; min-height:70px; }
 .task-nav h1 { line-height:0; }
-.task-nav h1 svg { fill:#087c62; width:226px; height:30px; max-width:100%; }
+.task-nav h1 svg { fill:#087c62; width:226px; height:auto; max-width:100%; }
 .task-nav nav form button { color:#1a1e1d; font-size:16px; font-weight:600; }
 .task-nav nav form:last-child button { color:#00775b; border:1px solid #00775b; border-radius:28px; padding:10px 22px; }
 .task-market .tr-hero-b { text-align:center; position:relative; isolation:isolate; min-height:827px; background:#045343; color:#fffce4; padding:218px 20px 80px; }
@@ -18,7 +18,7 @@
 .tr-hero-b__art--tr { top:0; right:0; width:min(496px,35%); }
 .tr-hero-b__art--bl { bottom:0; left:0; width:min(385px,27%); }
 .tr-hero-b__art--br { bottom:0; right:0; width:min(358px,26%); }
-.task-market .tr-hero-b .tr-hero-b__title { max-width:754px; margin:0 auto 62px; color:#fffce4; text-wrap:balance; font:400 clamp(36px,4.5vw,61px)/1.2 Georgia,serif; letter-spacing:0; }
+.task-market .tr-hero-b .tr-hero-b__title { max-width:754px; margin:0 auto 62px; color:#fffce4; text-wrap:balance; font:400 clamp(36px,4.5vw,60px)/1.22 "Ivy Presto Headline SemiBold","IvyPresto Headline","Ivy Presto Headline",Georgia,serif; letter-spacing:0; }
 .task-market .search { max-width:629px; margin:auto; gap:0; flex-wrap:nowrap; }
 .task-market .search .TRSearchBar-Root { padding:12px 6px 12px 14px; }
 .task-market .search #home-search-bar { padding-left:16px; }
@@ -26,7 +26,7 @@
 .task-market .tr-hero-b__tasks { max-width:700px; margin:96px auto 0; }
 .tr-hero-b__label { color:#ffe59b; font-weight:600; font-size:20px; margin-bottom:22px; }
 .task-market .tr-hero-b__pills { list-style:none; padding:0; display:flex; flex-wrap:wrap; gap:16px; margin:auto; justify-content:center; }
-.task-market .tr-hero-b__pills li a { display:flex; height:47px; align-items:center; padding:0 24px; background:transparent; color:white; font-size:16px; font-weight:600; border-radius:28px; border:1px solid #d0ecdc; text-decoration:none; }
+.task-market .tr-hero-b__pills li a { display:inline-block; padding:12px 24px; background:transparent; color:white; font:600 16px/1.32 Inter,Arial,sans-serif; border-radius:28px; border:1px solid #d0ecdc; text-decoration:none; }
 .task-market .tr-hero-b__pills a:hover { color:#00533d; background:#e7f5ee; }
 .tr-compact { padding:25px 16px; background:#f1f8f4; }
 .taskrabbit .workspace .feed { grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr)); }
@@ -35,7 +35,7 @@
 .taskrabbit .workspace .feed p { font-size:15px; color:#52645c; }
 .ic-top { background:#f7f5f0; height:80px; padding:12px 5.8vw; }
 .ic-top .search { position:relative; max-width:738px; }
-.ic-top .search button { position:absolute; z-index:1; left:8px; padding:4px; color:#343538; background:transparent; }
+.ic-top .search button { position:absolute; z-index:1; left:12px; padding:2px 0; color:#343538; background:transparent; }
 .ic-top .search #search-bar-input { width:100%; padding:0 20px 0 42px; background:#f6f7f8; border:1px solid #c7c8cd; box-shadow:inset 0 1px 3px #3435381b; color:#343538; font-weight:600; }
 .ic-top .search #search-bar-input::placeholder { color:#343538; opacity:1; }
 .ic-top .tray { border-radius:26px; background:#108910; padding:9px 22px; color:white; font-size:15px; font-weight:650; white-space:nowrap; }
@@ -44,7 +44,7 @@
 .ic-market nav[aria-label] form button { font-size:14px; color:#343538; }
 .ic-market .e-1bacjr1 { background:#003d29; color:white; padding:23px 4vw; }
 .ic-market .e-1jb18bj { display:flex; align-items:center; justify-content:space-between; gap:24px; margin:auto; max-width:1152px; }
-.ic-market .e-1jb18bj>div { width:min(40%,386px); text-align:center; }
+.ic-market .e-1jb18bj>div { width:min(40%,384px); text-align:center; }
 .ic-market .e-1jb18bj .e-gbgzrx { font:650 28px/33px Arial,Helvetica,sans-serif; margin-bottom:18px; letter-spacing:-.6px; }
 .ic-market .e-1jb18bj p { font-size:15px; margin:0; }
 .ic-market .e-1jb18bj img { width:56%; height:182px; object-fit:cover; border-radius:16px; }
@@ -80,7 +80,7 @@
 .ride-fields .css-fTxkwt>.css-iHtoGj { display:flex; align-items:center; width:100%; }
 .ride-fields [data-pickup]::after { content:""; position:absolute; left:24px; width:1px; height:65px; top:32px; background:#111; }
 .ride-fields .css-fTxkwt .css-haBitS { padding:0; color:#454545; line-height:24px; }
-.ride-fields .css-kTlBRW { font:16px/24px system-ui,"Helvetica Neue",sans-serif; height:24px; background:none; padding:0; width:100%; flex:1; border-radius:0; border:none; }
+.ride-fields .css-kTlBRW { position:relative; z-index:1; font:16px/24px system-ui,"Helvetica Neue",sans-serif; height:24px; background:none; padding:0; width:100%; flex:1; border-radius:0; border:none; }
 .ride-fields .css-kTlBRW:placeholder-shown:not(:focus) { flex:0 0 2px; width:2px; }
 .ride-fields .css-kTlBRW:placeholder-shown::placeholder { color:transparent; }
 .ride-fields .css-fTxkwt .css-haBitS { inset:auto 0; }
@@ -96,9 +96,10 @@
 .ride-now { display:flex; max-width:396px; gap:6px; color:#626262; font-size:14px; margin-bottom:22px; }
 .ride-now div { flex:1; }
 .ride-now strong { display:block; background:#f6f6f6; color:#454545; margin-top:4px; padding:13px 16px; border-radius:8px; font-size:16px; font-weight:400; }
-.ride-planner .css-grlaxc { display:inline-flex; background:#111; color:white; text-decoration:none; border-radius:8px; align-items:center; padding:0 24px; height:48px; font-size:16px; margin-top:18px; font-weight:500; }
+.ride-planner .css-grlaxc { display:inline-flex; background:#111; color:white; text-decoration:none; border-radius:8px; align-items:center; padding:0 24px; height:48px; font:500 16px/20px UberMoveText,system-ui,"Helvetica Neue",Helvetica,Arial,sans-serif; margin-top:18px; }
 .route-map { display:block; width:100%; border-radius:12px; }
 .route-search { width:min(620px,91vw); margin:24px auto; }
+.uber .workspace .css-iNiNAL { width:min(100%,444px); font:400 16px/24px UberMoveText,system-ui,"Helvetica Neue",Helvetica,Arial,sans-serif; }
 .uber .workspace .feed { display:block; }
 .uber .workspace .feed article { max-width:590px; padding:15px 19px; border-radius:8px; border:1px solid #ddd; margin:12px 0; }
 .uber .workspace .feed article h3,.uber .workspace .feed article p { margin:0; }

@@ -98,11 +98,19 @@ export function billDesk(site: Site, state: Workspace["state"], c: BillControls)
     const item = quote(entry)
     return `<li><div><strong>${esc(item.title)}</strong><p>${esc(item.description)} · Receipt #${index + 1}</p></div><b>${money(item.total)}</b></li>`
   }).reverse().join("")
-  return `<div class="billdesk">
+  const skip = `<div class="foundation_theme cpo_light_semantic_theme"><div class="sc-d7d7e3cb-0 cKJAcg">
+    <a href="#practice-bills" class="lnvp3221vfdbab1 yr1870d1vfdbab0 wmlgtr01vfdbab5 i9bsq6a1vfdbab3 b9jg6a71vfdbab7 p1ri28c1d6nc7e0 sc-bfab4226-0 emqwLN">Skip to main content</a>
+  </div></div>`
+  const shortcut = `<ul class="sc-bf5a55d1-4 jjaBcm" role="menubar" aria-label="Practice tools">
+    <li role="none"><a role="menuitem" type="link" href="#payee-search-input-box" aria-label="Search"
+      class="lnvp3221vfdbab1 yr1870d1vfdbab0 wmlgtr01vfdbab5 i9bsq6a1vfdbab3 b9jg6a71vfdbab7 p1ri28c1d6nc7e0 xpins-click chaseanalytics-track-link sc-bf5a55d1-2 fASFND">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>
+    </a></li></ul>`
+  return `<div class="billdesk">${skip}
     <header>${glyph("desk")}<h1>Billworld</h1><span>Practice only</span>${c.nav}</header>
-    <div class="demo-banner"><strong>Bill payment simulation</strong><span>Fictional bills and messages. No real money moves.</span></div>
+    <div class="demo-banner"><strong>Bill payment simulation</strong><span>Fictional bills and messages. No real money moves.</span>${shortcut}</div>
     <div class="bill-tools">${home("Pay bills","tab-schedule-payment")}<a id="tab-payment-activity" href="#payment-activity">Payment activity</a>${search}</div>
-    <div class="bill-layout"><div class="bill-main">${view()}</div>
+    <div class="bill-layout"><div class="bill-main" id="practice-bills" tabindex="-1">${view()}</div>
       <aside aria-label="Practice ledger"><div class="bill-balance"><span>Available demo balance</span><strong id="activity-available-balance">${money(balance(state))}</strong>
         <div>${remaining.length} ${remaining.length === 1 ? "bill" : "bills"} left <b>${money(total)}</b></div></div>
         <section id="payment-activity" tabindex="-1"><h2>Payment activity</h2>

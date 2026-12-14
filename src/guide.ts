@@ -79,7 +79,7 @@ export function referencePage(run: string, sites: Site[], filter: string | null)
     const field = visit.field || fieldOverride ? `<details class="selector"><summary>Search field</summary>
         ${code(JSON.stringify({anonymous:visit.field,profile:fieldOverride},null,2))}</details>` : ""
     const explanation = page.id === "gmail" || page.id === "chase"
-      ? "<p>Local practice uses Billworld selectors. The signed-in interface has no public reference here.</p>" : ""
+      ? "<p>Navigation and search controls come from the public product page. The signed-in practice screens use Billworld fixtures. Private account screens were not captured.</p>" : ""
     return `<section id="${id}"><div class="reference-site"><h2>${esc(page.title)}</h2>
       <a href="${page.localPath}?run=${run}">Open simulation</a></div>
       <p>${esc(page.publicPage.scope)}</p>${explanation}

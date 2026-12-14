@@ -12,7 +12,7 @@ const read = path => JSON.parse(readFileSync(path,"utf8"))
 const profiles = read(new URL("../research/profiles.json",import.meta.url))
 const measured = new URL("../research/control-paths.json",import.meta.url)
 const retained = values.record ? {} : read(measured)
-const attrs = ["id","class","role","type","name","title","tabindex","data-testid","data-test-id","data-e2e","aria-label","aria-expanded","aria-autocomplete","aria-haspopup","aria-controls","placeholder","alt"]
+const attrs = ["id","class","role","type","name","title","tabindex","data-testid","data-test-id","data-e2e","aria-label","aria-expanded","aria-autocomplete","aria-haspopup","aria-controls","placeholder","alt","autocomplete"]
 const allowed = (k,v) => attrs.includes(k) && typeof v === "string" && v.length < 500 && !/@|https?:|[a-z0-9_-]{70,}/i.test(v)
 if (values.record && !values.from) throw new Error("Recording requires --from with the public reference directory.")
 

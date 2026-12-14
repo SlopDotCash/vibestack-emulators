@@ -47,7 +47,7 @@ export function groceries(nav:string,search:string,landing:boolean,count:number,
       <div class="tray">${count && showCart ? `<a href="#shopping-cart">Cart (${count})</a>` : `<span>Cart (${count})</span>`}</div></div>
     ${linkHome(nav,"ic")}
     ${landing ? `<div class="e-1bacjr1"><div class="e-1jb18bj">
-      <div><h1 class="e-gbgzrx">Order groceries for delivery or pickup today</h1><p>Harbor Market · New York City</p></div>
+      <div><h1 class="e-gbgzrx" id="homepage-hero-heading">Order groceries for delivery or pickup today</h1><p>Harbor Market · New York City</p></div>
       <img src="/art/grocery-0.jpg" alt="Avocados, grapes and fresh produce"></div></div>` : ""}
     <div class="ic-filters" aria-label="Departments">${filters.join("")}</div>
   </section>`
