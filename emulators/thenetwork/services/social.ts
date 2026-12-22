@@ -2,6 +2,7 @@ import type { RateLimitConfig } from "../chaos.ts";
 import { jsonResponse, parseFormBody, parseJsonBody, strField, type ServiceContext, type ServiceResult } from "../http-helpers.ts";
 import type { LinkedInInvitationRecord, SocialAccountState, SocialPlatform, SocialPostRecord } from "../state.ts";
 import { normalizeLinkedInSlug } from "../world/population.ts";
+import { redditNewListing } from "./discovery.ts";
 import { getCitizensRegistry, onCitizenOutboundTouch, resolveCitizen, triggerCitizenEvent } from "./citizens.ts";
 
 const PLATFORM_RATE_LIMITS: Record<SocialPlatform, RateLimitConfig> = {
@@ -900,6 +901,9 @@ export async function handleSocialRequest(
     const subFeedMatch = /^\/r\/([^/]+)\/(new|hot)(?:\.json)?$/.exec(subPath);
     if (req.method === "GET" && subFeedMatch) {
       const sub = subFeedMatch[1]!;
+      if (subFeedMatch[2] === "new") {
+        return { service: "reddit", response: jsonResponse(redditNewListing(ctx, sub, url.searchParams), 200, rateHeaders), rateLimit: rateMeta };
+      }
       const posts = [...ctx.state.socialPosts.values()]
         .filter((p) => p.platform === "reddit" && !p.shadowbanned && (!p.channelOrSubreddit || p.channelOrSubreddit.toLowerCase() === sub.toLowerCase()));
       const children = posts.map((p) => ({

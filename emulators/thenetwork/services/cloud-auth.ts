@@ -520,7 +520,7 @@ export async function handleCloudLogin(
       if (!callback || (!target && !isLoopbackUrl(callback.href))) {
         return { service: "cloud_auth", response: jsonResponse({ error: "invalid_redirect_uri" }, 400) };
       }
-      if (fields.get("decision")?.toLowerCase() === "deny") {
+      if (fields.getAll("decision").some((value) => value.trim().toLowerCase() === "deny")) {
         callback.searchParams.set("error", "access_denied");
         if (stateParam) callback.searchParams.set("state", stateParam);
         return {
