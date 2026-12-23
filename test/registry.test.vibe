@@ -211,7 +211,14 @@ it.live("the directory and API identify public sources and keep owner checkout l
     try Effect.try(() => {
       expect(registry).toContain("POST /v1/reviewSubmissionItems")
       expect(registry).toContain("PUT /androidpublisher/v3/applications/test.example.orbit/edits/{editId}/tracks/internal")
-      expect(new Set(launch.services.map(s => s.service)).size).toBe(101)
+      expect(new Set(launch.services.map(s => s.service)).size).toBe(104)
+      for (const service of ["instantly", "outreach", "engagement"]) {
+        expect(launch.services.find(row => row.service === service)).toMatchObject({
+          kind: "http", baseUrlEnv: service.toUpperCase() + "_BASE_URL", healthPath: "/health",
+          startCommand: "node --import vibelang/register emulators/gtm/service.vibe " + service,
+        })
+        expect(registry).toContain("pnpm gtm:provider " + service)
+      }
       expect(launch.services.find(row => row.service === "thenetwork")).toMatchObject({
         baseUrlEnv:"MOCK_SERVICES_URL",healthPath:"/_mock/health",startCommand:"node --import vibelang/register emulators/thenetwork/cli.ts"
       })
