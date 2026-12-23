@@ -1,0 +1,16 @@
+{
+  "jobs": [
+    { "title": "Senior Brand Designer", "excerpt": "Lead brand work.", "companyName": "Example Peaks", "employmentType": "Full Time",
+      "minSalary": 100000, "maxSalary": 130000, "currency": "USD", "seniority": ["Senior"], "locationRestrictions": ["United States"],
+      "pubDate": 1765600000, "applicationLink": "https://himalayas.app/companies/example-peaks/jobs/senior-brand-designer/apply",
+      "guid": "https://himalayas.app/companies/example-peaks/jobs/senior-brand-designer", "description": "<p>Lead brand work for a placeholder.</p>" },
+    { "title": "UI Designer", "excerpt": "Interfaces.", "companyName": "Sample Ridge", "employmentType": "Contractor",
+      "minSalary": null, "maxSalary": null, "locationRestrictions": [],
+      "pubDate": 1765500000, "applicationLink": "https://himalayas.app/companies/sample-ridge/jobs/ui-designer/apply",
+      "guid": "https://himalayas.app/companies/sample-ridge/jobs/ui-designer", "description": "<p>Interfaces.</p>" },
+    { "title": "Motion Designer", "excerpt": "Animate.", "companyName": "Example Peaks", "employmentType": "Part Time",
+      "minSalary": 40, "maxSalary": 55, "locationRestrictions": ["Worldwide"],
+      "pubDate": 1765400000, "applicationLink": "https://himalayas.app/companies/example-peaks/jobs/motion-designer/apply",
+      "guid": "https://himalayas.app/companies/example-peaks/jobs/motion-designer", "description": "<p>Animate.</p>" }
+  ]
+}

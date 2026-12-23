@@ -1,0 +1,16 @@
+{
+  "content": [
+    { "id": "744000010001", "name": "Senior Product Designer", "refNumber": "REF-101", "releasedDate": "2026-12-01T10:00:00.000Z",
+      "company": { "identifier": "examplestudio", "name": "Example Studio" },
+      "location": { "city": "Austin", "region": "TX", "country": "us", "remote": true, "hybrid": false, "fullLocation": "Austin, TX, United States" },
+      "typeOfEmployment": { "id": "permanent", "label": "Full-time" } },
+    { "id": "744000010002", "name": "Motion Designer (Contract)", "refNumber": "REF-102", "releasedDate": "2026-12-05T10:00:00.000Z",
+      "company": { "identifier": "examplestudio", "name": "Example Studio" },
+      "location": { "city": "Denver", "region": "CO", "country": "us", "remote": false, "hybrid": true, "fullLocation": "Denver, CO, United States" },
+      "typeOfEmployment": { "id": "contract", "label": "Contract" } },
+    { "id": "744000010003", "name": "Design Systems Lead", "releasedDate": "2026-12-08T10:00:00.000Z",
+      "company": { "identifier": "examplestudio", "name": "Example Studio" },
+      "location": { "city": "Chicago", "region": "IL", "country": "us", "remote": false, "fullLocation": "Chicago, IL, United States" },
+      "typeOfEmployment": { "id": "permanent", "label": "Full-time" } }
+  ]
+}

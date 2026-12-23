@@ -286,6 +286,29 @@ it.live("LinkedIn invitations, messages and people follow the member's connectio
 
 it.live("Apollo matches on the strongest identifier, merges query and body flags and keeps the legacy search", () => gtm("apollo", effect (service) => {
   const apollo = caller(service.origin, { "x-api-key": "sim-apollo-api-key" })
+  const companies = "/api/v1/mixed_companies/search?"
+  const filters = "q_organization_keyword_tags[]=software&q_organization_keyword_tags[]=marketing&organization_locations[]=United+States&per_page=1"
+  const first = try apollo("POST", companies + filters + "&page=1")
+  const second = try apollo("POST", companies + filters + "&page=2")
+  try Effect.try(() => {
+    expect(first.body.pagination).toEqual({ page: 1, per_page: 1, total_entries: 2, total_pages: 2 })
+    expect(first.body.organizations).toMatchObject([{ name: "Orbit Tools", primary_domain: "orbit.example", estimated_num_employees: 42 }])
+    expect(second.body.organizations).toMatchObject([{ name: "Pine Labs", primary_domain: "pine.example", estimated_num_employees: 18 }])
+  })
+  try assert(try apollo("POST", companies + filters + "&page=1"), (actual) => expect(actual.body).toEqual(first.body))
+  try assert(try apollo("POST", companies + "organization_num_employees_ranges[]=18%2C18&organization_not_locations[]=California"),
+    (actual) => expect(actual.body.organizations).toMatchObject([{ primary_domain: "pine.example" }]))
+  try assert(try apollo("POST", companies + "q_organization_name=orbit&organization_locations[]=Boston"),
+    (actual) => expect(actual.body.organizations).toEqual([]))
+  for (const invalid of ["page=1", "q_organization_keyword_tags=software", "organization_num_employees_ranges[]=50,10",
+    "q_organization_name=owner%40example.org", filters + "&page=501", filters + "&page=1&page=1", filters + "&reveal_phone_number=true"]) {
+    try assert(try apollo("POST", companies + invalid), (actual) => expect(actual.status).toBe(422))
+  }
+  try assert(try apollo("POST", companies + filters, { page: 1 }), (actual) => expect(actual.status).toBe(422))
+  try assert(try caller(service.origin)("POST", companies + filters), (actual) => expect(actual.status).toBe(401))
+  try assert(try apollo("GET", "/__control/state"), (actual) => expect(actual.body.state).toMatchObject({ searches: 5, credits: 5, matches: 0 }))
+  try assert(try apollo("POST", "/api/v1/mixed_people/api_search?q_organization_domains_list[]=" + first.body.organizations[0].primary_domain),
+    (actual) => expect(actual.body.people).toMatchObject([{ title: "Founder" }, { title: "Head of Sales" }]))
   const search = try apollo("POST", "/api/v1/mixed_people/api_search", { person_titles: ["Founder"] })
   const row = search.body.people[0]
   try Effect.try(() => expect(row.last_name_obfuscated).toBe("R***"))

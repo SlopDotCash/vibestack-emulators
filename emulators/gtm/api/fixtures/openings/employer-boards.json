@@ -1,0 +1,90 @@
+{
+  "greenhouse": {
+    "northwindpayroll": [
+      {
+        "id": 7001,
+        "title": "Recruiter",
+        "absolute_url": "https://job-boards.greenhouse.io/northwindpayroll/jobs/7001",
+        "location": {
+          "name": "Remote - US"
+        },
+        "first_published": "2026-12-14T09:00:00Z",
+        "updated_at": "2026-12-14T09:00:00Z",
+        "content": "&lt;p&gt;Recruiter for a hardware company building industrial sensors. Own mechanical enclosure concepts, materials selection, tooling reviews with factories overseas, injection molding tolerances, colour and finish specifications, packaging, certification testing, supplier audits, warehouse layouts, forklift routing, freight scheduling, customs paperwork, pallet labelling, inventory counting, procurement budgets, vendor invoices, maintenance contracts and quarterly logistics planning sessions.&lt;/p&gt;"
+      },
+      {
+        "id": 7002,
+        "title": "Staff Product Designer",
+        "absolute_url": "https://job-boards.greenhouse.io/northwindpayroll/jobs/7002",
+        "location": {
+          "name": "Remote - US"
+        },
+        "first_published": "2026-12-14T09:00:00Z",
+        "updated_at": "2026-12-14T09:00:00Z",
+        "content": "&lt;p&gt;Northwind Payroll is hiring a Staff Product Designer. You will lead design for payroll, benefits and onboarding flows used by small businesses across the country. Partner closely with product managers, engineers and researchers to shape strategy, define interaction patterns, build prototypes, run usability sessions and maintain our design system. What you bring: eight years designing complex software products, a strong portfolio showing systems thinking, fluency with modern design tools, experience mentoring designers, excellent written communication, comfort with ambiguity, and a passion for helping customers run their companies. Benefits include remote work and learning budgets.&lt;/p&gt;"
+      },
+      {
+        "id": 7003,
+        "title": "Benefits Designer",
+        "absolute_url": "https://job-boards.greenhouse.io/northwindpayroll/jobs/7003",
+        "location": {
+          "name": "Remote - US"
+        },
+        "first_published": "2026-12-14T09:00:00Z",
+        "updated_at": "2026-12-14T09:00:00Z",
+        "content": "&lt;p&gt;Benefits Designer at Northwind Payroll. Shape how employers choose health plans, retirement savings and commuter perks for their teams. Interview brokers and administrators, sketch enrollment journeys, write clear plan comparisons, prototype decision tools, test them with owners of growing companies, and work with compliance specialists so every screen stays accurate. Bring five years designing financial products, careful attention to regulated language, calm facilitation of workshops, and generous feedback for colleagues across research, engineering and support.&lt;/p&gt;"
+      },
+      {
+        "id": 7004,
+        "title": "Payroll Systems Designer",
+        "absolute_url": "https://job-boards.greenhouse.io/northwindpayroll/jobs/7004",
+        "location": {
+          "name": "Remote - US"
+        },
+        "first_published": "2026-12-14T09:00:00Z",
+        "updated_at": "2026-12-14T09:00:00Z",
+        "content": "&lt;p&gt;Payroll Systems Designer at Northwind Payroll. Design the screens that accountants and office managers use to calculate wages, withhold taxes, approve timesheets and correct mistakes before every pay run. Study how bookkeepers reconcile ledgers, sketch bulk editing tools, prototype approval queues, write precise error messages, review edge cases with payroll specialists and partner with engineers on careful releases. Six years designing finance software, patience with complicated rules, crisp interaction details, thoughtful accessibility habits and steady collaboration across support, compliance and product teams are expected.&lt;/p&gt;"
+      },
+      {
+        "id": 7005,
+        "title": "Tax Experience Designer",
+        "absolute_url": "https://job-boards.greenhouse.io/northwindpayroll/jobs/7005",
+        "location": {
+          "name": "Remote - US"
+        },
+        "first_published": "2026-12-14T09:00:00Z",
+        "updated_at": "2026-12-14T09:00:00Z",
+        "content": "&lt;p&gt;Tax Experience Designer at Northwind Payroll. Shape how small businesses file quarterly returns, register in new states, answer notices from agencies and understand what they owe. Interview accountants, map filing calendars, design reminders and dashboards, prototype guided flows for amended returns, test them with owners who dread paperwork and work with tax attorneys so every explanation stays correct. Five years designing financial or government services, plain language writing, careful research, strong interaction craft and patient collaboration with engineering, support and legal partners are welcome.&lt;/p&gt;"
+      }
+    ]
+  },
+  "ashby": {
+    "fabrikam-health": [
+      {
+        "id": "lead-product-designer",
+        "title": "Lead Product Designer",
+        "jobUrl": "https://jobs.ashbyhq.com/fabrikam-health/lead-product-designer",
+        "applyUrl": "https://jobs.ashbyhq.com/fabrikam-health/lead-product-designer/application",
+        "isListed": true,
+        "location": "Remote",
+        "publishedAt": "2026-12-14T09:00:00Z",
+        "descriptionPlain": "Senior Product Designer at Fabrikam Health. Design the scheduling, messaging and billing experience that independent clinics rely on every morning. Observe front desk staff, map appointment workflows, simplify insurance forms, draft accessible interfaces, validate concepts with nurses and physicians, and partner with engineering leads on phased releases. Seven years shipping healthcare or other complex software, thoughtful research habits, polished visual craft, strong accessibility knowledge and clear storytelling for executives are expected."
+      }
+    ]
+  },
+  "lever": {
+    "contosolabs": [
+      {
+        "id": "product-designer",
+        "text": "Product Designer",
+        "hostedUrl": "https://jobs.lever.co/contosolabs/product-designer",
+        "applyUrl": "https://jobs.lever.co/contosolabs/product-designer/apply",
+        "categories": {
+          "location": "Remote"
+        },
+        "createdAt": 1781427600000,
+        "descriptionPlain": "Product Designer. Remote."
+      }
+    ]
+  }
+}

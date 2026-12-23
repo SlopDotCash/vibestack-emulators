@@ -1253,7 +1253,35 @@ function deliveryNotices() {
   assert.doesNotMatch(mailFolder(site, "inbox", [{ ...entries[0], packet: { ...packet, scenario: "positive" } }]), /mailer-daemon/u);
 }
 
-const scenarios = { apollo, boards, community, mail, marketing, "page-reels": pageReels, pinterest, professional, social, threads };
+async function instantly({ as }) {
+  const get = as("instantly");
+  const query = "/api/v2/emails?mode=emode_all&email_type=received&latest_of_thread=false&eaccount=studio%40field-notes.example&limit=1";
+  const first = await get(query);
+  assert.equal(first.items[0].id, first.next_starting_after);
+  const next = await get(query + "&starting_after=" + first.next_starting_after);
+  assert.equal(next.next_starting_after, undefined);
+  assert.match(next.items[0].body.text, /unsubscribe/);
+  await get(query + "&limit=100", {}, 400);
+}
+
+async function engagement({ api }) {
+  const headers = { authorization: "Bearer engagement-fixture", ...json };
+  const key = "a".repeat(64);
+  const item = { key, channel: "x", kind: "follow", product: "studio", account: "desk", profile: "@studio", target: "@host" };
+  const action = { ...send(item), headers };
+  const receipt = await api("/interactions", action, 201);
+  await api("/interactions", action, 409);
+  assert.deepEqual(await api("/interactions/" + key, { headers }), { ...receipt, interaction: item });
+}
+
+async function outreach({ api }) {
+  const calendar = "/luma/calendar/get-items?calendar_api_id=";
+  assert.equal((await api(calendar + "cal-nyc")).entries[0].api_id, "evt-nyc-1");
+  await api(calendar + "cal-limited", {}, 429);
+  assert.ok((await api("/remotive/api/remote-jobs")).jobs.length);
+}
+
+const scenarios = { apollo, boards, community, engagement, instantly, outreach, mail, marketing, "page-reels": pageReels, pinterest, professional, social, threads };
 
 export async function runGtmSmoke() {
   await checkFixtureListener()

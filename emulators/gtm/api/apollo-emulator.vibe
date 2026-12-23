@@ -3,8 +3,8 @@ import { createFixtureServer } from "../../data/fixture-server.vibe";
 import { sendJson } from "vibestack/emulate";
 import { callSync } from "./shared.host.ts";
 import {
-  apolloApiKey, bulkMatchPath, domainSchema, enrichPath, invalid, legacySearchPath, matchOptions, matchPath, maxQueryBytes, readDetail,
-  readFilters, searchPath, type MatchDetail,
+  apolloApiKey, bulkMatchPath, companyPath, domainSchema, enrichPath, invalid, legacySearchPath, matchOptions, matchPath, maxQueryBytes, readDetail,
+  readCompanyFilters, readFilters, searchPath, type MatchDetail,
 } from "./apollo-query.vibe";
 import { digest } from "./shared.host.ts";
 
@@ -21,7 +21,7 @@ effect function wireParams(req: WireRequest) {
   const values: Record<string, unknown> = {};
   const add = effect (key: string, value: unknown, merge = false) => {
     const name = key.replace(/\[\]$/, "");
-    if ((!merge && Object.hasOwn(values, name)) || !/^[a-z_]+$/.test(name)) throw invalid();
+    if ((!merge && Object.hasOwn(values, name)) || !/^[a-z][a-z_]*$/.test(name)) throw invalid();
     values[name] = value;
   };
   if (req.url.search) {
@@ -47,12 +47,12 @@ effect function wireParams(req: WireRequest) {
   return values;
 }
 
-effect function readSearch(values: Record<string, unknown>) {
+function searchParams(values: Record<string, unknown>) {
   for (const key of ["page", "per_page"]) {
     const item = values[key];
     if (typeof item === "string" && /^[1-9]\d{0,2}$/.test(item)) values[key] = Number(item);
   }
-  return try readFilters(values);
+  return values;
 }
 
 const samples = [
@@ -107,6 +107,36 @@ const organizations = [
   { id: "5f0000000000000000000002", name: "Pine Labs", domain: "pine.example", city: "Boston", state: "Massachusetts",
     industry: "marketing & advertising", employees: 18, founded: 2016 },
 ] as const;
+
+function companyResults(query: Effect.Success<ReturnType<typeof readCompanyFilters>>) {
+  const matches = (value: string, terms: readonly string[]) => terms.some(term => value.toLowerCase().includes(term.toLowerCase()));
+  const rows = organizations.filter(row => {
+    const keywords = row.name + " " + row.industry;
+    const location = row.city + ", " + row.state + ", United States";
+    return (!query.q_organization_name || matches(row.name, [query.q_organization_name])) &&
+      (!query.q_organization_keyword_tags || matches(keywords, query.q_organization_keyword_tags)) &&
+      !matches(keywords, query.q_not_organization_keyword_tags ?? []) &&
+      (!query.organization_locations || matches(location, query.organization_locations)) &&
+      !matches(location, query.organization_not_locations ?? []) &&
+      (!query.organization_industries || query.organization_industries.includes(row.industry)) &&
+      (!query.q_organization_domains_list || query.q_organization_domains_list.some(value => value.toLowerCase() === row.domain)) &&
+      (!query.organization_num_employees_ranges || query.organization_num_employees_ranges.some(range => {
+        const [low, high] = range.split(",").map(Number);
+        return low <= row.employees && row.employees <= high;
+      }));
+  });
+  const { page, per_page } = query;
+  const start = (page - 1) * per_page;
+  const selected = rows.slice(start, start + per_page);
+  return {
+    breadcrumbs: [], partial_results_only: false, has_join: false, disable_eu_prospecting: false, partial_results_limit: 10000,
+    pagination: { page, per_page, total_entries: rows.length, total_pages: Math.ceil(rows.length / per_page) },
+    accounts: [], organizations: selected.map(row => ({
+      ...organizationView(row.domain), sanitized_phone: null, show_intent: false, has_intent_signal_account: false, intent_signal_account: null,
+    })),
+    model_ids: selected.map(row => row.id), num_fetch_result: null, derived_params: null,
+  };
+}
 
 function organizationView(domain: string) {
   const row = organizations.find(item => item.domain === domain);
@@ -221,9 +251,10 @@ function lookup(state: EmulatorState, request_id_str: string, detail: MatchDetai
   return row ? personView(row, personal) : null;
 }
 
+// spec/index.md, "Story: Enter a simulation"
 effect function route(req: ApolloRequest, localPort: number | undefined, ctx: Context): Reply!! {
   if (req.method === "GET" && req.pathname === "/health") return reply(200, { service: "apollo" });
-  const routes = [searchPath, legacySearchPath, matchPath, bulkMatchPath, enrichPath];
+  const routes = [companyPath, searchPath, legacySearchPath, matchPath, bulkMatchPath, enrichPath];
   if (!routes.includes(req.pathname)) return reply(404, { error: "Unknown route" });
   if (req.method !== (req.pathname === enrichPath ? "GET" : "POST")) return reply(405, { error: "Method not allowed" });
   if ("origin" in req.headers || "cookie" in req.headers || "transfer-encoding" in req.headers ||
@@ -234,11 +265,19 @@ effect function route(req: ApolloRequest, localPort: number | undefined, ctx: Co
   if ("authorization" in req.headers) return reply(401, authFailure("ACCESS_TOKEN_INVALID", "This access token is not valid."));
   if (key === undefined) return reply(401, authFailure("CREDENTIALS_MISSING", "This request carried no credential to authenticate."));
   if (key !== apolloApiKey) return reply(401, authFailure("API_KEY_INVALID", "This API key is not valid."));
+  if (req.pathname === companyPath && req.rawBytes.length) return reply(422, { error: "Use company query parameters" });
   const values = wireParams(req) catch () => undefined;
   if (!values) return reply(422, { error: "Invalid parameters" });
   const state = ctx.getState();
+  if (req.pathname === companyPath) {
+    const query = readCompanyFilters(searchParams(values)) catch () => undefined;
+    if (!query) return reply(422, { error: "Invalid parameters" });
+    state.searches++;
+    state.credits++;
+    return reply(200, companyResults(query));
+  }
   if (req.pathname === searchPath || req.pathname === legacySearchPath) {
-    const query = readSearch(values) catch () => undefined;
+    const query = readFilters(searchParams(values)) catch () => undefined;
     if (!query) return reply(422, { error: "Invalid parameters" });
     const found = searchSamples(query);
     state.searches++;

@@ -1,0 +1,73 @@
+// spec/index.md, "Story: Find and select"
+import type { ServerResponse } from "node:http";
+import { sendJson, type ParsedRequest } from "vibestack/emulate";
+
+const luma = {
+  entries: [
+    {
+      api_id: "evt-nyc-1",
+      event: {
+        api_id: "evt-nyc-1", name: "SoHo AI Builders Demo Night",
+        start_at: "2026-10-20T22:00:00Z", end_at: "2026-10-21T01:00:00Z", url: "https://lu.ma/soho-ai-builders",
+        geo_address_json: { city: "Manhattan", address: "123 Crosby St", full_address: "123 Crosby St, New York, NY" },
+        is_free: true, max_capacity: 150,
+      },
+    },
+    {
+      api_id: "evt-online",
+      event: {
+        api_id: "evt-online", name: "Global AI Builders Webinar", start_at: "2026-10-21T18:00:00Z",
+        url: "https://lu.ma/global-webinar", meeting_url: "https://zoom.us/j/123",
+      },
+    },
+    {
+      api_id: "evt-excluded",
+      event: {
+        api_id: "evt-excluded", name: "Brooklyn Crypto Casino Mixer", start_at: "2026-10-22T22:00:00Z",
+        url: "https://lu.ma/bk-mixer", geo_address_json: { city: "Brooklyn" },
+      },
+    },
+  ],
+};
+
+const eventbrite = {
+  id: "eb-9001", status: "live", name: { text: "NYC Hardware & Agent Summit" },
+  url: "https://www.eventbrite.com/e/nyc-hardware-agent-summit-tickets-9001?aff=tracker",
+  start: { utc: "2026-10-25T14:00:00Z" }, end: { utc: "2026-10-25T22:00:00Z" },
+  online_event: false, is_free: false, capacity: 300,
+  venue: { name: "Pier 57", address: { city: "New York", localized_address_display: "25 11th Ave, New York, NY" } },
+};
+const canceled = {
+  id: "eb-9002", status: "canceled", name: { text: "Canceled NYC Meetup" },
+  url: "https://www.eventbrite.com/e/canceled-nyc-meetup-9002",
+  start: { utc: "2026-10-26T14:00:00Z" }, online_event: false,
+  venue: { name: "Canceled Hall", address: { city: "New York" } },
+};
+
+export function eventRoutes(req: ParsedRequest, res: ServerResponse): void {
+  if (req.method !== "GET") return sendJson(res, 405, { error: "Read only" });
+  const { pathname, headers, url } = req;
+  const query = url.searchParams;
+  const key = headers["x-luma-api-key"];
+  if (pathname === "/luma/calendar/get-items" || pathname === "/luma/v1/calendar/list-events") {
+    const publicRead = pathname === "/luma/calendar/get-items";
+    if (headers.authorization || (publicRead ? key !== undefined : key !== "luma-secret-api-key-12345")) {
+      return sendJson(res, 401, { error: "Invalid calendar credentials" });
+    }
+    if (!publicRead && !query.size) return sendJson(res, 200, luma);
+    if (query.size !== 1 || !query.has("calendar_api_id")) return sendJson(res, 400, { error: "Expected calendar ID" });
+    const calendar = query.get("calendar_api_id");
+    if (calendar === "cal-limited") return sendJson(res, 429, { error: "Rate limited" });
+    if (calendar === "cal-nyc") return sendJson(res, 200, luma);
+  } else if (pathname.startsWith("/eventbrite/v3/")) {
+    if (key !== undefined || headers.authorization !== "Bearer eb-secret-token-67890") {
+      return sendJson(res, 401, { error: "Invalid event credentials" });
+    }
+    if (query.get("expand") !== "venue") return sendJson(res, 400, { error: "Expected venue expansion" });
+    if (pathname === "/eventbrite/v3/events/eb-9001/" && query.size === 1) return sendJson(res, 200, eventbrite);
+    if (pathname === "/eventbrite/v3/organizations/org-nyc/events/" && query.size === 2 && query.get("status") === "live") {
+      return sendJson(res, 200, { events: [eventbrite, canceled] });
+    }
+  }
+  return sendJson(res, 404, { error: "Unknown event source" });
+}

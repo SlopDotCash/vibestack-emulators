@@ -1,0 +1,112 @@
+// spec/index.md, "Story: Enter a simulation"
+// spec/index.md, "Story: Exchange messages"
+import type { ServerResponse } from "node:http";
+import { Schema as S } from "effect";
+import { type ParsedRequest, sendBytes, sendJson } from "vibestack/emulate";
+import { createFixtureServer } from "../../data/fixture-server.vibe";
+import { eventRoutes } from "./event-routes.vibe";
+import { openingRoutes } from "./openings-emulator.vibe";
+import { outreachCredentials, outreachTransport } from "./outreach.host.ts";
+
+export { outreachCredentials, outreachTransport };
+export { lookAlikeForm } from "./openings-emulator.vibe";
+
+type Message = { id: string; content: string; channel_id: string };
+type State = { retired: number[]; discord: Message[]; telegram: number; slack: number };
+const message = (max: number) => S.NonEmptyString.check(S.isTrimmed(), S.isMaxLength(max));
+const discord = S.Struct({ content: message(2000), allowed_mentions: S.Struct({ parse: S.Array(S.Never) }) });
+const telegram = S.Struct({
+  text: message(4096), chat_id: S.String.check(S.isPattern(/^(?:-?\d{5,20}|@[A-Za-z][A-Za-z0-9_]{3,31})$/u)),
+  disable_web_page_preview: S.Literal(true),
+});
+const hook = S.Struct({ text: message(4000) });
+const slack = S.Struct({
+  text: message(4000), channel: S.String.check(S.isPattern(/^[CGD][A-Z0-9]{7,20}$/u)),
+  unfurl_links: S.Literal(false), unfurl_media: S.Literal(false),
+});
+const keys = outreachCredentials;
+const discordHook = "/discord" + keys.discordHook.slice("https://discord.com".length);
+const slackHook = "/slack" + keys.slackHook.slice("https://hooks.slack.com".length);
+function exact<T>(schema: S.Decoder<T>, value: unknown): value is T {
+  return S.decodeUnknownOption(schema, { onExcessProperty: "error" })(value)._tag === "Some";
+}
+const denied = (res: ServerResponse) => sendJson(res, 401, { error: "Fixture identity required" });
+const invalid = (res: ServerResponse) => sendJson(res, 400, { error: "Invalid fixture request" });
+const limited = (res: ServerResponse) => sendJson(res, 429,
+  { ok: false, error_code: 429, parameters: { retry_after: 42 } }, { "retry-after": "37" });
+
+function broadcast(req: ParsedRequest, res: ServerResponse, state: State) {
+  const { pathname, method, headers, url, body } = req;
+  const auth = headers.authorization;
+  if (headers["x-luma-api-key"] || (method === "POST" && !/^application\/json(?:\s*;|$)/i.test(headers["content-type"] ?? ""))) {
+    return invalid(res);
+  }
+  const bot = /^\/discord\/api\/v10\/channels\/([1-9]\d{15,21})\/messages(?:\/([1-9]\d{15,21}))?$/.exec(pathname);
+  if (bot || pathname === discordHook) {
+    if (bot ? auth !== "Bot " + keys.discord : !!auth) return denied(res);
+    if (url.search !== (bot ? "" : "?wait=true")) return invalid(res);
+    const channel_id = bot ? bot[1] : "111222333444555666";
+    if (bot?.[2] && method === "GET") {
+      const sent = state.discord.find(row => row.id === bot[2] && row.channel_id === channel_id);
+      return sent ? sendJson(res, 200, sent) : sendJson(res, 404, { error: "Unknown message" });
+    }
+    if (method !== "POST" || bot?.[2] || !exact(discord, body)) return invalid(res);
+    if (state.discord.length >= 100) return limited(res);
+    const id = "987654321098765" + String(432 + state.discord.length);
+    const entry = { id, channel_id, content: body.content };
+    state.discord.push(entry);
+    return sendJson(res, 200, entry);
+  }
+  if (method !== "POST" || url.search) return invalid(res);
+  if (pathname === "/telegram/bot" + keys.telegram + "/sendMessage") {
+    if (auth) return denied(res);
+    if (!exact(telegram, body)) return invalid(res);
+    if (body.chat_id === "-100123456" || state.telegram >= 100) return limited(res);
+    const chat = body.chat_id.startsWith("@") ? { id: -10099887766, username: body.chat_id.slice(1) } : { id: body.chat_id };
+    const message_id = 4242 + state.telegram++;
+    return sendJson(res, 200, { ok: true, result: { message_id, chat, text: body.text } });
+  }
+  if (pathname === "/slack/api/chat.postMessage") {
+    if (auth !== "Bearer " + keys.slack) return denied(res);
+    if (!exact(slack, body)) return invalid(res);
+    if (state.slack >= 100) return limited(res);
+    const ts = "1760000000.000" + String(100 + state.slack++);
+    return sendJson(res, 200, { ok: true, channel: body.channel, ts });
+  }
+  if (pathname === slackHook) {
+    if (auth || !exact(hook, body)) return invalid(res);
+    if (state.slack >= 100) return limited(res);
+    const id = "req-abc" + String(122 + state.slack++);
+    return sendBytes(res, 200, new TextEncoder().encode("ok"), "text/plain", { "x-slack-req-id": id });
+  }
+  return sendJson(res, 404, { error: "Unknown fixture" });
+}
+
+export async function startOutreachEmulator(port = 0) {
+  if (port !== 0 && (!Number.isSafeInteger(port) || port < 1024 || port > 65535)) throw new Error("Invalid outreach emulator port");
+  const server = await createFixtureServer<State>({
+    options: { host: "127.0.0.1", port, maxBodyBytes: 32768, maxRequestLog: 1 },
+    createInitial: () => ({ retired: [], discord: [], telegram: 0, slack: 0 }),
+    scopeRequest(req) {
+      const host = "127.0.0.1:" + String(req.socket.localPort);
+      const form = req.url?.startsWith("/forms/") && req.headers.origin === "http://" + host;
+      if (req.headers.cookie !== undefined || req.headers.host !== host || (req.headers.origin !== undefined && !form)) return false;
+      return { log: "metadata" };
+    },
+    onRequest(req, res, ctx) {
+      ctx.requests.clear();
+      const path = req.pathname;
+      if (req.method === "GET" && path === "/health") return sendJson(res, 200, { service: "outreach" });
+      if (path.startsWith("/eventbrite/") || path.startsWith("/luma/")) return eventRoutes(req, res);
+      if (/^\/(?:discord|telegram|slack)\//.test(path)) return broadcast(req, res, ctx.getState());
+      return openingRoutes(req, res, ctx.getState().retired);
+    },
+  });
+  return {
+    origin: server.origin, transport: outreachTransport(server.origin), close: () => server.stop(),
+    retireRemotive(id: number) {
+      const rows = server.getState().retired;
+      if ((id === 2001 || id === 2002) && !rows.includes(id)) rows.push(id);
+    },
+  };
+}

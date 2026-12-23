@@ -1,0 +1,85 @@
+// spec/index.md, "Story: Find and select"
+import type { ServerResponse } from "node:http";
+import { type ParsedRequest, sendBytes, sendHtml, sendJson } from "vibestack/emulate";
+import { openingFeed, openingRss } from "./outreach.host.ts";
+import { requireThat } from "./shared.vibe";
+
+const field = (value: unknown, key: string): unknown =>
+  value && typeof value === "object" ? Object.entries(value).find(([k]) => k === key)?.[1] : undefined;
+const list = (value: unknown, key: string): unknown[] => {
+  const found = field(value, key);
+  return Array.isArray(found) ? found : [];
+};
+const page = (rows: unknown[], query: URLSearchParams, size: number) => {
+  const offset = Math.max(0, Number(query.get("offset") ?? 0) || 0);
+  const limit = Math.min(size, Math.max(1, Number(query.get("limit") ?? size) || size));
+  return { offset, limit, rows: rows.slice(offset, offset + limit) };
+};
+
+const input = (name: string, text: string, type: string) =>
+  "<div class=\"field-wrapper\"><label for=\"" + name + "\">" + text + "*</label><input id=\"" + name + "\" name=\"" + name + "\" type=\"" + type + "\" required></div>";
+const form = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Apply (local look-alike)</title></head><body><main>" +
+  "<h1>Apply for this role (local look-alike)</h1><form class=\"application--form\" method=\"post\">" +
+  input("first_name", "First Name", "text") + input("last_name", "Last Name", "text") + input("email", "Email", "email") +
+  "<div class=\"field-wrapper\"><label for=\"resume\">Resume/CV</label><input id=\"resume\" name=\"resume\" type=\"file\"></div>" +
+  "<button type=\"submit\">Submit application</button></form></main></body></html>";
+const thanks = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Application received</title></head><body><main>" +
+  "<h1>Thank you for applying</h1><p>Your application was received.</p></main></body></html>";
+
+export function lookAlikeForm(origin: string, url: string) {
+  const local = URL.parse(origin);
+  requireThat(local?.protocol === "http:" && local.hostname === "127.0.0.1" && Number(local.port) >= 1024 &&
+    local.origin === origin, "Use an exact loopback emulator origin");
+  const page = URL.parse(url);
+  requireThat(page?.protocol === "https:" && !page.username && !page.password, "Expected a public posting URL");
+  return origin + "/forms/" + page.host + page.pathname + page.search;
+}
+
+export function openingRoutes(req: ParsedRequest, res: ServerResponse, retired: readonly number[]) {
+  const path = req.pathname;
+  const lookAlike = path.startsWith("/forms/");
+  if (req.method !== "GET" && !(lookAlike && req.method === "POST")) return sendJson(res, 405, { error: "Read only" });
+  if (req.headers.authorization || req.headers.cookie) return sendJson(res, 400, { error: "Anonymous requests only" });
+  if (lookAlike) return sendHtml(res, 200, req.method === "POST" ? thanks : form);
+  const query = req.url.searchParams;
+  if (path.includes("/broken")) return sendJson(res, 500, { error: "Unavailable" });
+  const company = /^\/smartrecruiters\/v1\/companies\/([\w-]+)\/postings$/.exec(path);
+  if (company) {
+    const rows = list(openingFeed("smartrecruiters.json"), "content");
+    const { offset, limit, rows: slice } = page(rows, query, 2);
+    const totalFound = company[1] === "partial" ? rows.length + 5 : rows.length;
+    return sendJson(res, 200, { offset, limit, totalFound, content: slice });
+  }
+  const account = /^\/workable\/api\/v1\/widget\/accounts\/([\w-]+)$/.exec(path);
+  if (account) return sendJson(res, 200, openingFeed("workable.json"));
+  if (path === "/remoteok/api") return sendJson(res, 200, openingFeed("remoteok.json"));
+  if (path === "/remotive/api/remote-jobs") {
+    const feed = openingFeed("remotive.json");
+    const jobs = list(feed, "jobs").filter(row => !retired.includes(Number(field(row, "id"))));
+    return sendJson(res, 200, { "0-legal-notice": field(feed, "0-legal-notice"), "job-count": jobs.length, jobs });
+  }
+  if (path === "/jobicy/api/v2/remote-jobs") return sendJson(res, 200, openingFeed("jobicy.json"));
+  if (path === "/himalayas/jobs/api") {
+    const rows = list(openingFeed("himalayas.json"), "jobs");
+    const { offset, limit, rows: slice } = page(rows, query, 2);
+    return sendJson(res, 200, { offset, limit, totalCount: rows.length, jobs: slice });
+  }
+  const category = /^\/weworkremotely\/categories\/([\w-]+)\.rss$/.exec(path);
+  if (category) {
+    const feed = category[1] === "remote-product-jobs" ? "weworkremotely-product.rss" : "weworkremotely.rss";
+    return sendBytes(res, 200, openingRss(feed), "application/rss+xml; charset=utf-8");
+  }
+  const employer = /^\/(?:v1\/boards\/([\w-]+)\/jobs|posting-api\/job-board\/([\w-]+)|v0\/postings\/([\w-]+))$/.exec(path);
+  if (employer) {
+    const [, greenhouse, ashby, lever] = employer;
+    const board = field(field(openingFeed("employer-boards.json"), greenhouse ? "greenhouse" : ashby ? "ashby" : "lever"), greenhouse ?? ashby ?? lever ?? "");
+    if (!Array.isArray(board)) return sendJson(res, 404, { error: "Unknown board" });
+    const rows: unknown[] = board;
+    if (greenhouse) return sendJson(res, 200, { jobs: rows, meta: { total: rows.length } });
+    if (ashby) return sendJson(res, 200, { apiVersion: "1", jobs: rows });
+    const skip = Math.max(0, Number(query.get("skip") ?? 0) || 0);
+    const limit = Math.min(50, Math.max(1, Number(query.get("limit") ?? 50) || 50));
+    return sendJson(res, 200, rows.slice(skip, skip + limit));
+  }
+  return sendJson(res, 404, { error: "Unknown source" });
+}

@@ -5,6 +5,7 @@ import { callSync } from "./shared.host.ts";
 export { domainSchema, personIdSchema };
 
 export const searchPath = "/api/v1/mixed_people/api_search";
+export const companyPath = "/api/v1/mixed_companies/search";
 export const legacySearchPath = "/api/v1/mixed_people/search";
 export const matchPath = "/api/v1/people/match";
 export const bulkMatchPath = "/api/v1/people/bulk_match";
@@ -41,26 +42,82 @@ function safeTerm(value: string) {
     !/(?:\p{Nd}[ .()+-]*){7}|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:mailto|tel|https?|ftp):|\/\/|\bwww\.|[\p{L}\d-]+\.[\p{L}]{2,}(?=$|[^\p{L}])/iu.test(normalized);
 }
 
+function filterObject(query: unknown) {
+  return query && typeof query === "object" && !Array.isArray(query) &&
+    (Object.getPrototypeOf(query) === Object.prototype || Object.getPrototypeOf(query) === null) &&
+    !Object.values(query).some(value => Array.isArray(value) && value.length > 100);
+}
+
+function validList(key: string, values: readonly string[]) {
+  const distinct = new Set(values.map(value => value.normalize("NFKC").replace(/\s+/gu, " ").toLowerCase()));
+  return distinct.size === values.length &&
+    values.every(value => key === "q_organization_domains_list" ? !secret.test(value) : safeTerm(value));
+}
+
 export effect function readFilters(query: unknown) {
-  if (!query || typeof query !== "object" || Array.isArray(query) ||
-    (Object.getPrototypeOf(query) !== Object.prototype && Object.getPrototypeOf(query) !== null) ||
-    Object.values(query).some(value => Array.isArray(value) && value.length > 100)) throw invalid();
+  if (!filterObject(query)) throw invalid();
   const decoded = S.decodeUnknownOption(filters, { onExcessProperty: "error" })(query);
   if (decoded._tag === "None") throw invalid();
   const { page = 1, per_page = 25, ...criteria } = decoded.value;
   if (!Object.keys(criteria).length) throw new ApolloQueryError({ message: "Apollo search requires a filter." });
-  for (const key of arrays) {
-    const values = criteria[key] ?? [];
-    const distinct = new Set(values.map(value => value.normalize("NFKC").replace(/\s+/gu, " ").toLowerCase()));
-    if (distinct.size !== values.length ||
-      values.some(value => key === "q_organization_domains_list" ? secret.test(value) : !safeTerm(value))) throw invalid();
-  }
+  for (const key of arrays) if (!validList(key, criteria[key] ?? [])) throw invalid();
   if (criteria.q_keywords && !safeTerm(criteria.q_keywords)) throw invalid();
   return { ...criteria, page, per_page };
 }
 
 export function apolloFilters(query: unknown) {
   return callSync(runSync, readFilters(query));
+}
+
+export const companyArrays = [
+  "q_organization_keyword_tags", "organization_locations", "organization_num_employees_ranges",
+  "q_organization_domains_list", "organization_industries", "organization_not_locations", "q_not_organization_keyword_tags",
+] as const;
+const companySchema = S.Struct({
+  q_organization_keyword_tags: S.optionalKey(terms),
+  q_not_organization_keyword_tags: S.optionalKey(terms),
+  organization_locations: filters.fields.organization_locations,
+  organization_not_locations: S.optionalKey(terms),
+  organization_num_employees_ranges: S.optionalKey(terms),
+  q_organization_domains_list: filters.fields.q_organization_domains_list,
+  organization_industries: S.optionalKey(terms),
+  q_organization_name: S.optionalKey(term),
+  page: filters.fields.page,
+  per_page: filters.fields.per_page,
+});
+
+export effect function readCompanyFilters(query: unknown) {
+  if (!filterObject(query)) throw invalid();
+  const decoded = S.decodeUnknownOption(companySchema, { onExcessProperty: "error" })(query);
+  if (decoded._tag === "None") throw invalid();
+  const { page = 1, per_page = 25, ...criteria } = decoded.value;
+  if (!Object.keys(criteria).length || (criteria.q_organization_name && !safeTerm(criteria.q_organization_name)) ||
+    criteria.q_organization_domains_list?.some(domain => /^www\./i.test(domain))) throw invalid();
+  for (const key of companyArrays) {
+    const values = criteria[key] ?? [];
+    if (key === "organization_num_employees_ranges") {
+      if (new Set(values).size !== values.length) throw invalid();
+      for (const value of values) {
+        if (!/^(?:0|[1-9]\d{0,8}),[1-9]\d{0,8}$/.test(value)) throw invalid();
+        const [low, high] = value.split(",").map(Number);
+        if (low > high) throw invalid();
+      }
+    } else if (!validList(key, values)) throw invalid();
+  }
+  return { ...criteria, page, per_page };
+}
+
+export function companyFilters(query: unknown) {
+  return callSync(runSync, readCompanyFilters(query));
+}
+
+export function companyQuery(input: ReturnType<typeof companyFilters>) {
+  const params = new URLSearchParams();
+  for (const key of companyArrays) for (const value of input[key] ?? []) params.append(key + "[]", value);
+  if (input.q_organization_name) params.set("q_organization_name", input.q_organization_name);
+  params.set("page", String(input.page));
+  params.set("per_page", String(input.per_page));
+  return params;
 }
 
 const flag = S.Union([S.Boolean, S.Literals(["true", "false"])]);

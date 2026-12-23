@@ -1,0 +1,97 @@
+// spec/index.md, "Story: Enter a simulation / Only this machine reaches a site, by a loopback name or a hostname the catalog lists"
+import { Schema as S } from "effect";
+import { sendJson } from "vibestack/emulate";
+import { createFixtureServer } from "../../data/fixture-server.vibe";
+
+const mailbox = "studio@field-notes.example";
+const campaign = "10000000-0000-4000-8000-000000000001";
+const workspace = "20000000-0000-4000-8000-000000000001";
+
+function message(day: number, lead: string, text: string) {
+  const timestamp = "2026-01-0" + day + "T12:00:00.000Z";
+  return {
+    id: "30000000-0000-4000-8000-00000000000" + day, thread_id: "40000000-0000-4000-8000-00000000000" + day,
+    timestamp_created: timestamp, timestamp_email: timestamp, message_id: "<reply-" + day + "@field-notes.example>",
+    subject: "Re: Studio workshop", from_address_email: lead, to_address_email_list: mailbox,
+    organization_id: workspace, campaign_id: campaign, lead, eaccount: mailbox, body: { text },
+    ue_type: 2, is_unread: 1, is_auto_reply: 0,
+  };
+}
+
+const messages = [
+  message(2, "avery@orbit.example", "Yes, I am interested. Can we schedule a demo?"),
+  message(1, "devin@pine.example", "Please unsubscribe me."),
+];
+
+const uuid = "[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}";
+const filters = S.Struct({
+  eaccount: S.String.check(S.isMaxLength(254), S.isPattern(/^[^\s@,]+@[^\s@,]+$/)),
+  campaign_id: S.optionalKey(S.String.check(S.isPattern(new RegExp("^" + uuid + "$")))),
+  search: S.optionalKey(S.String.check(S.isPattern(new RegExp("^thread:" + uuid + "$")))),
+  mode: S.Literal("emode_all"), email_type: S.Literal("received"), latest_of_thread: S.Literal("false"),
+  preview_only: S.optionalKey(S.Literal("false")), sort_order: S.optionalKey(S.Literal("desc")),
+  limit: S.String.check(S.isPattern(/^(?:[1-9]\d?|100)$/)),
+  starting_after: S.optionalKey(S.String.check(S.isPattern(new RegExp("^" + uuid + "$")))),
+});
+const failure = S.Struct({ mode: S.Literals(["malformed", "fallback", "throttle"]) });
+type State = { pages: number; pending: typeof failure.Type["mode"] | null };
+
+function page(query: URLSearchParams, state: State) {
+  const invalid = { status: 400, body: { error: "Invalid inbox query" } };
+  if (query.size !== new Set(query.keys()).size) return invalid;
+  const decoded = S.decodeUnknownOption(filters, { onExcessProperty: "error" })(Object.fromEntries(query));
+  if (decoded._tag === "None") return invalid;
+  const { eaccount, campaign_id, search, limit, starting_after } = decoded.value;
+  const rows = messages.filter(row => row.eaccount === eaccount &&
+    (!campaign_id || row.campaign_id === campaign_id) && (!search || search === "thread:" + row.thread_id));
+  const offset = starting_after ? rows.findIndex(row => row.id === starting_after) + 1 : 0;
+  if (starting_after && !offset) return invalid;
+  const items = rows.slice(offset, offset + Number(limit));
+  if (offset && items.length && state.pending) {
+    const pending = state.pending;
+    state.pending = null;
+    if (pending === "throttle") return { status: 429, body: { error: "Too many requests" } };
+    const row = pending === "malformed" ? { id: items[0].id } :
+      { ...items[0], body: {}, body_fallback_reason: "unavailable" };
+    return { status: 200, body: { items: [row] } };
+  }
+  state.pages++;
+  const more = rows.length > offset + items.length;
+  return { status: 200, body: { items, ...(more ? { next_starting_after: items.at(-1)?.id } : {}) } };
+}
+
+export async function startInstantlyEmulator(port = 0): Promise<{ origin: string; close: () => Promise<void> }> {
+  if (port !== 0 && (!Number.isSafeInteger(port) || port < 1024 || port > 65535)) throw new Error("Invalid Instantly emulator port");
+  const server = await createFixtureServer<State>({
+    options: { host: "127.0.0.1", port, maxBodyBytes: 4096, maxRequestLog: 1 },
+    createInitial: () => ({ pages: 0, pending: null }),
+    scopeRequest(req) {
+      if (req.headers.origin !== undefined || req.headers.cookie !== undefined ||
+        req.headers.host !== "127.0.0.1:" + String(req.socket.localPort)) return false;
+      return { log: "metadata" };
+    },
+    onControl(req, res, ctx) {
+      if (req.method !== "POST" || req.pathname !== "/__control/second-page") return false;
+      const decoded = S.decodeUnknownOption(failure, { onExcessProperty: "error" })(req.body);
+      if (decoded._tag === "None") sendJson(res, 400, { error: "Invalid fault" });
+      else {
+        ctx.getState().pending = decoded.value.mode;
+        sendJson(res, 200, { ok: true });
+      }
+      return true;
+    },
+    onRequest(req, res, ctx) {
+      ctx.requests.clear();
+      if (req.method === "GET" && req.pathname === "/health") return sendJson(res, 200, { service: "instantly" });
+      if (req.pathname !== "/api/v2/emails") return sendJson(res, 404, { error: "Unknown route" });
+      if (req.method !== "GET") return sendJson(res, 405, { error: "Read only" });
+      if (req.headers.authorization !== "Bearer rehearsal-instantly") return sendJson(res, 401, { error: "Unauthorized" });
+      if (req.rawBytes.length || req.url.search.length > 2048) {
+        return sendJson(res, 400, { error: "Invalid test request" });
+      }
+      const result = page(req.url.searchParams, ctx.getState());
+      return sendJson(res, result.status, result.body);
+    },
+  });
+  return { origin: server.origin, close: () => server.stop() };
+}

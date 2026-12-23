@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import { request } from "node:http";
 import { diffShapes, extractShape } from "vibestack/emulate";
 import { apolloApiKey } from "../emulators/gtm/api/apollo-query.vibe";
+import { engagement } from "./gtm-engagement.mjs";
+import { instantly } from "./gtm-instantly.mjs";
+import { outreach } from "./gtm-outreach.mjs";
 import { boardRoutes, replayBoard } from "./board-parity.mjs";
 
 const host = "127.0.0.1";
@@ -102,6 +105,18 @@ async function apollo(call) {
   const ledger = await state();
   requireThat(ledger.matches === 1 && ledger.credits === 1 && ledger.receipts.length === 1 &&
     ledger.receipts[0].id === person.id && ledger.receipts[0].request_id_str === match.request_id_str, "synthetic credit attribution");
+  const companies = "/api/v1/mixed_companies/search?organization_locations%5B%5D=United%20States&per_page=1&page=";
+  await post(companies + "501", 422);
+  await post(companies + "1&page=2", 422);
+  const first = await post(companies + "1");
+  const last = await post(companies + "2");
+  requireThat(first.pagination.total_entries === 2 && first.pagination.total_pages === 2 &&
+    first.organizations.length === 1 && last.organizations.length === 1 &&
+    first.organizations[0].primary_domain === match.person.organization.primary_domain &&
+    last.organizations[0].primary_domain === "pine.example" && first.organizations[0].id !== last.organizations[0].id,
+    "Apollo company paging or employer match");
+  const final = await state();
+  requireThat(final.credits === ledger.credits + 2 && final.searches === ledger.searches + 2, "Apollo company search credits");
   return { page, route, personId: person.id };
 }
 
@@ -324,7 +339,7 @@ async function marketing(call) {
   requireThat(totals.deliveries === 2 && totals.spentCents === 125 && totals.replies === 1, "duplicate charge or ignored opt-out");
 }
 
-export const providerProbes = { boards, apollo, mail, community, social, professional, threads, pinterest, "page-reels": pageReels, marketing };
+export const providerProbes = { boards, apollo, engagement, instantly, outreach, mail, community, social, professional, threads, pinterest, "page-reels": pageReels, marketing };
 
 export async function checkContract(name, port, report, probe = providerProbes[name]) {
   requireThat(Number.isInteger(port) && port >= 1024 && port <= 65535, "invalid local port");

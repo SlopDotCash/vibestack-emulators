@@ -1,0 +1,74 @@
+// spec/index.md, "Story: Enter a simulation"
+import { Schema as S } from "effect";
+import { sendJson } from "vibestack/emulate";
+import { createFixtureServer } from "../../data/fixture-server.vibe";
+import { fingerprint } from "./shared.vibe";
+
+const id = S.String.check(S.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/));
+const reference = S.NonEmptyString.check(S.isMaxLength(320), S.isPattern(/^[^\s\p{Cc}\p{Cf}]+$/u));
+const interaction = S.Struct({
+  key: S.String.check(S.isPattern(/^[a-f0-9]{64}$/)),
+  product: id, account: id, profile: reference, target: reference,
+  channel: S.Literals(["x", "instagram", "linkedin", "tiktok", "facebook"]),
+  kind: S.Literals(["follow", "connect", "like", "comment"]),
+  post: S.optionalKey(reference),
+  body: S.optionalKey(S.NonEmptyString.check(S.isTrimmed(), S.isMaxLength(280))),
+});
+type Interaction = typeof interaction.Type;
+type Entry = { key: string; receipt: string; interaction: Interaction };
+const decode = S.decodeUnknownOption(interaction, { onExcessProperty: "error" });
+
+function https(value: string) {
+  const url = URL.parse(value);
+  return !!url && url.protocol === "https:" && !url.username && !url.password && url.pathname.length > 1;
+}
+
+function valid(row: Interaction) {
+  if (![row.profile, row.target].every(value => /^@?[\w.-]+$/u.test(value) || https(value))) return false;
+  if (row.kind === "connect" && !["linkedin", "facebook"].includes(row.channel)) return false;
+  if ((row.kind === "comment") !== !!row.body || (row.kind === "like" || row.kind === "comment") !== !!row.post) return false;
+  return !row.post || https(row.post);
+}
+
+function duplicate(a: Interaction, b: Interaction) {
+  const handle = (value: string) => value.toLowerCase().replace(/^@/, "").replace(/\/+$/, "");
+  return a.key === b.key || (a.product === b.product && a.channel === b.channel && a.kind === b.kind &&
+    handle(a.target) === handle(b.target) && a.post === b.post);
+}
+
+export async function startEngagementEmulator(port = 0) {
+  if (port !== 0 && (!Number.isSafeInteger(port) || port < 1024 || port > 65535)) throw new Error("Invalid engagement emulator port");
+  const server = await createFixtureServer<{ entries: Entry[] }>({
+    options: { host: "127.0.0.1", port, maxBodyBytes: 8192, maxRequestLog: 1 },
+    createInitial: () => ({ entries: [] }),
+    scopeRequest(req) {
+      if (req.headers.origin !== undefined || req.headers.cookie !== undefined ||
+        req.headers.host !== "127.0.0.1:" + String(req.socket.localPort)) return false;
+      return { log: "metadata" };
+    },
+    onRequest(req, res, ctx) {
+      ctx.requests.clear();
+      if (req.method === "GET" && req.pathname === "/health") return sendJson(res, 200, { service: "engagement" });
+      if (req.url.search) return sendJson(res, 400, { error: "Invalid local request" });
+      if (req.headers.authorization !== "Bearer engagement-fixture") return sendJson(res, 401, { error: "Use the fixture account" });
+      const { entries } = ctx.getState();
+      const lookup = /^\/interactions\/([a-f0-9]{64})$/.exec(req.pathname);
+      if (lookup && req.method === "GET") {
+        const entry = entries.find(item => item.key === lookup[1]);
+        return entry ? sendJson(res, 200, entry) : sendJson(res, 404, { error: "Unknown interaction" });
+      }
+      if (req.pathname !== "/interactions") return sendJson(res, 404, { error: "Unknown route" });
+      if (req.method !== "POST") return sendJson(res, 405, { error: "Expected POST" });
+      if (!/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] ?? "")) return sendJson(res, 415, { error: "Expected JSON" });
+      const parsed = decode(req.body);
+      if (parsed._tag !== "Some" || !valid(parsed.value)) return sendJson(res, 422, { error: "Invalid interaction" });
+      const row = parsed.value;
+      if (entries.some(entry => duplicate(entry.interaction, row))) return sendJson(res, 409, { error: "Interaction already exists" });
+      if (entries.length >= 1000) return sendJson(res, 429, { error: "Reset the test service" });
+      const receipt = fingerprint(["engagement", row]);
+      entries.push({ key: row.key, receipt, interaction: row });
+      sendJson(res, 201, { key: row.key, receipt });
+    },
+  });
+  return { origin: server.origin, close: () => server.stop() };
+}

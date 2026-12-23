@@ -17,9 +17,12 @@
     "qa/board-parity.mjs",
     "qa/gtm-contracts.mjs",
     "qa/gtm-social.mjs",
-    "qa/gtm-traffic.mjs"
+    "qa/gtm-traffic.mjs",
+    "qa/gtm-instantly.mjs",
+    "qa/gtm-outreach.mjs",
+    "qa/gtm-engagement.mjs"
   ],
-  "reviewed": "2026-12-14",
+  "reviewed": "2026-12-23",
   "scope": "A pass covers the listed fields and local controls on fresh managed processes. Missing required fields fail the check. Additional provider fields remain outside that minimum. Only the three stored public GET shapes have independent observations. No provider traffic, OAuth, publication, email, ad spend or registry stamp.",
   "services": {
     "boards": {
@@ -32,13 +35,14 @@
       ]
     },
     "apollo": {
-      "minimum": "Bodyless POST. Search repeats person_titles[] in the query and returns masked profiles. Match sends the selected ID and four false reveal and waterfall parameters, then checks the returned identity.",
+      "minimum": "Bodyless POST. Search repeats person_titles[] in the query and returns masked profiles. Match sends the selected ID and four false reveal and waterfall parameters, then checks the returned identity. Organization search accepts repeated company filters and paginates employers by domain. Each accepted page costs one synthetic credit.",
       "localOnly": "The loopback service accepts its synthetic X-Api-Key only. Use non-personal business search criteria. Authentication errors, injected 429 recovery and credit receipts are local checks. Live provider authentication, billing and parity remain unverified.",
       "sources": [
         "https://docs.apollo.io/docs/find-people-using-filters",
         "https://docs.apollo.io/reference/people-api-search",
         "https://docs.apollo.io/reference/people-enrichment",
-        "https://docs.apollo.io/docs/enrich-people-data"
+        "https://docs.apollo.io/docs/enrich-people-data",
+        "https://docs.apollo.io/reference/organization-search"
       ]
     },
     "mail": {
@@ -121,6 +125,35 @@
         "https://developers.facebook.com/docs/graph-api/reference/video-status/",
         "https://developers.facebook.com/docs/graph-api/reference/video/",
         "https://developers.facebook.com/docs/graph-api/reference/video/video_insights/"
+      ]
+    },
+    "instantly": {
+      "minimum": "Read received Instantly v2 emails by mailbox, campaign and thread. Follow next_starting_after with starting_after, keeping the message, workspace and sender identities.",
+      "localOnly": "Two synthetic replies. Inject a one-shot throttle, incomplete body or malformed row on page two. No sending, enrollment, webhook delivery, account entitlement or live quota verification.",
+      "sources": [
+        "https://api.instantly.ai/openapi/api_v2.json",
+        "https://developer.instantly.ai/api-reference/schemas/email",
+        "https://developer.instantly.ai/guides/api-v1-migration"
+      ]
+    },
+    "engagement": {
+      "minimum": null,
+      "localOnly": "Synthetic social interaction and receipt protocol for X, Instagram, LinkedIn, Facebook and TikTok. Refuses duplicate touches. No claim of provider API parity, permissions, publication or visibility.",
+      "sources": [
+        "emulators/gtm/api/engagement-emulator.vibe",
+        "qa/gtm-engagement.mjs"
+      ]
+    },
+    "outreach": {
+      "minimum": "Job board and employer feeds, local application forms, Luma and Eventbrite discovery, Discord, Telegram and Slack receipts.",
+      "localOnly": "Fictional job listings, events and channels. No real application, RSVP, authorization or publication. A receipt only describes the local request.",
+      "sources": [
+        "https://developers.smartrecruiters.com/docs/posting-api",
+        "https://docs.luma.com/reference/calendar-list-events",
+        "https://www.eventbrite.com/platform/api",
+        "https://docs.discord.com/developers/resources/message",
+        "https://core.telegram.org/bots/api#sendmessage",
+        "https://docs.slack.dev/reference/methods/chat.postMessage/"
       ]
     }
   }

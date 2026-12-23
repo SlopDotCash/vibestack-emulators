@@ -1,6 +1,9 @@
 import { startApolloEmulator } from "./api/apollo-emulator.vibe";
 import { startBoardsEmulator } from "./api/boards-emulator.vibe";
 import { startCommunityEmulator } from "./api/community-emulator.vibe";
+import { startEngagementEmulator } from "./api/engagement-emulator.vibe";
+import { startInstantlyEmulator } from "./api/instantly-emulator.vibe";
+import { startOutreachEmulator } from "./api/outreach-emulator.vibe";
 import { demoSender, startMailEmulator } from "./api/mail-emulator.vibe";
 import { startPageReelsEmulator } from "./api/page-reels-emulator.vibe";
 import { startPinsEmulator } from "./api/pins-emulator.vibe";
@@ -14,6 +17,9 @@ const services = {
   apollo: startApolloEmulator,
   boards: startBoardsEmulator,
   community: startCommunityEmulator,
+  engagement: startEngagementEmulator,
+  instantly: startInstantlyEmulator,
+  outreach: startOutreachEmulator,
   mail: (port: number) => startMailEmulator(demoSender, port),
   marketing: async (port: number) => {
     const browser = await startBrowserEmulator(port);
@@ -62,12 +68,16 @@ export async function startGtmSuite(startSocial: () => ReturnType<typeof startSo
     const pageReels = await open(services["page-reels"](0));
     const boards = await open(services.boards(0));
     const apollo = await open(services.apollo(0));
+    const engagement = await open(services.engagement(0));
+    const instantly = await open(services.instantly(0));
+    const outreach = await open(services.outreach(0));
     const mail = await open(services.mail(0));
     const community = await open(services.community(0));
     const social = await open(startSocial());
     const marketing = await open(services.marketing(0));
-    return { close, professional, threads, pins, pageReels, boards, apollo, mail, community, social, marketing,
-      endpoints: { boards: boards.origin, apollo: apollo.origin, mail: mail.origin, community: community.origin,
+    return { close, engagement, instantly, outreach, professional, threads, pins, pageReels, boards, apollo, mail, community, social, marketing,
+      endpoints: { engagement: engagement.origin, instantly: instantly.origin, outreach: outreach.origin,
+        boards: boards.origin, apollo: apollo.origin, mail: mail.origin, community: community.origin,
         professional: professional.origin, threads: threads.origin, pins: pins.origin, page_reels: pageReels.origin,
         social: social.origin, marketing: marketing.origin } };
   } catch (error) {
