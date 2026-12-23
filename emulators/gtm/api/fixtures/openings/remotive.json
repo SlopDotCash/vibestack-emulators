@@ -2,11 +2,40 @@
   "0-legal-notice": "Local fixture feed.",
   "job-count": 2,
   "jobs": [
-    { "id": 2001, "url": "https://remotive.com/remote-jobs/design/product-designer-2001", "title": "Product Designer",
-      "company_name": "Example Remote", "category": "Design", "job_type": "full_time", "publication_date": "2026-12-10T09:00:00",
-      "candidate_required_location": "USA", "salary": "$110k - $140k", "description": "<p>Own the design of a placeholder app.</p>" },
-    { "id": 2002, "url": "https://remotive.com/remote-jobs/design/visual-designer-2002", "title": "Visual Designer",
-      "company_name": "Sample Systems", "category": "Design", "job_type": "contract", "publication_date": "2026-12-11T09:00:00",
-      "candidate_required_location": "Worldwide", "salary": "", "description": "<p>Visual work.</p>" }
-  ]
+    {
+      "id": 2001,
+      "url": "https://remotive.com/remote-jobs/design/product-designer-2001",
+      "title": "Product Designer",
+      "company_name": "Example Remote",
+      "category": "Design",
+      "job_type": "full_time",
+      "publication_date": "2026-12-10T09:00:00",
+      "candidate_required_location": "USA",
+      "salary": "$110k - $140k",
+      "description": "<p>Own the design of a placeholder app.</p>",
+      "company_logo": "https://logos.example/example-0.png",
+      "tags": [
+        "design"
+      ],
+      "company_logo_url": "https://logos.example/example-0.png"
+    },
+    {
+      "id": 2002,
+      "url": "https://remotive.com/remote-jobs/design/visual-designer-2002",
+      "title": "Visual Designer",
+      "company_name": "Sample Systems",
+      "category": "Design",
+      "job_type": "contract",
+      "publication_date": "2026-12-11T09:00:00",
+      "candidate_required_location": "Worldwide",
+      "salary": "",
+      "description": "<p>Visual work.</p>",
+      "company_logo": "https://logos.example/example-1.png",
+      "tags": [
+        "design"
+      ]
+    }
+  ],
+  "00-warning": "Local fixture. Remotive uses remotive.com.",
+  "total-job-count": 2
 }

@@ -189,6 +189,9 @@ effect function handle(state: State, origin: string, req: IncomingMessage, res: 
   const url = new URL(path, origin);
   if (url.origin !== origin || path !== url.pathname + url.search) throw invalid();
   if (req.method === "GET" && path === "/health") return json(res, { service: "threads" });
+  if (req.method === "GET" && path === "/v1.0/me?fields=id" && req.headers.authorization === undefined) {
+    return json(res, { error: { message: "Invalid OAuth 2.0 Access Token", code: 190, type: "OAuthException", fbtrace_id: "local" } }, 400);
+  }
   if (req.headersDistinct.authorization?.length !== 1 || req.headers.authorization !== "Bearer rehearsal-threads") {
     return json(res, {}, 401);
   }

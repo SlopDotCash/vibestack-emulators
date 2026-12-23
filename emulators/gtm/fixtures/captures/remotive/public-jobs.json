@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-23T09:54:20.982Z",
+  "request": {
+    "method": "GET",
+    "url": "https://remotive.com/api/remote-jobs",
+    "headers": {}
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "headers": {}
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "0-legal-notice": {
+          "kind": "string"
+        },
+        "00-warning": {
+          "kind": "string"
+        },
+        "job-count": {
+          "kind": "number"
+        },
+        "jobs": {
+          "kind": "array",
+          "item": {
+            "kind": "object",
+            "fields": {
+              "candidate_required_location": {
+                "kind": "string"
+              },
+              "category": {
+                "kind": "string"
+              },
+              "company_logo": {
+                "kind": "string"
+              },
+              "company_logo_url": {
+                "kind": "union",
+                "variants": [
+                  {
+                    "kind": "string"
+                  },
+                  {
+                    "kind": "null"
+                  }
+                ]
+              },
+              "company_name": {
+                "kind": "string"
+              },
+              "description": {
+                "kind": "string"
+              },
+              "id": {
+                "kind": "number"
+              },
+              "job_type": {
+                "kind": "string"
+              },
+              "publication_date": {
+                "kind": "string"
+              },
+              "salary": {
+                "kind": "string"
+              },
+              "tags": {
+                "kind": "array",
+                "item": {
+                  "kind": "string"
+                }
+              },
+              "title": {
+                "kind": "string"
+              },
+              "url": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "total-job-count": {
+          "kind": "number"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+// spec/index.md, "Story: Enter a simulation"
+export const graphDenied = {
+  error: { message: "An active access token is required.", type: "OAuthException", code: 2500, fbtrace_id: "local" },
+};
+
+const message = "Permission denied on the service.";
+export const youtubeDenied = {
+  error: {
+    code: 403, status: "PERMISSION_DENIED", message,
+    errors: [{ message, domain: "global", reason: "forbidden" }],
+    details: [
+      { "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "ACCESS_DENIED", domain: "googleapis.com",
+        metadata: { service: "youtube.googleapis.com" } },
+      { "@type": "type.googleapis.com/google.rpc.LocalizedMessage", locale: "en-US", message },
+    ],
+  },
+};

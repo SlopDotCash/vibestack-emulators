@@ -15,9 +15,14 @@ type Message = { id: string; content: string; channel_id: string };
 type State = { retired: number[]; discord: Message[]; telegram: number; slack: number };
 const message = (max: number) => S.NonEmptyString.check(S.isTrimmed(), S.isMaxLength(max));
 const discord = S.Struct({ content: message(2000), allowed_mentions: S.Struct({ parse: S.Array(S.Never) }) });
+const maxTelegramId = 2 ** 52 - 1;
 const telegram = S.Struct({
-  text: message(4096), chat_id: S.String.check(S.isPattern(/^(?:-?\d{5,20}|@[A-Za-z][A-Za-z0-9_]{3,31})$/u)),
-  disable_web_page_preview: S.Literal(true),
+  text: message(4096),
+  chat_id: S.Union([
+    S.Int.check(S.isBetween({ minimum: -maxTelegramId, maximum: maxTelegramId })),
+    S.String.check(S.isPattern(/^@[A-Za-z][A-Za-z0-9_]{3,31}$/u)),
+  ]),
+  link_preview_options: S.Struct({ is_disabled: S.Literal(true) }),
 });
 const hook = S.Struct({ text: message(4000) });
 const slack = S.Struct({
@@ -32,8 +37,8 @@ function exact<T>(schema: S.Decoder<T>, value: unknown): value is T {
 }
 const denied = (res: ServerResponse) => sendJson(res, 401, { error: "Fixture identity required" });
 const invalid = (res: ServerResponse) => sendJson(res, 400, { error: "Invalid fixture request" });
-const limited = (res: ServerResponse) => sendJson(res, 429,
-  { ok: false, error_code: 429, parameters: { retry_after: 42 } }, { "retry-after": "37" });
+const slackLimited = (res: ServerResponse) => sendJson(res, 429,
+  { ok: false, error: "ratelimited" }, { "retry-after": "37" });
 
 function broadcast(req: ParsedRequest, res: ServerResponse, state: State) {
   const { pathname, method, headers, url, body } = req;
@@ -44,6 +49,7 @@ function broadcast(req: ParsedRequest, res: ServerResponse, state: State) {
   const bot = /^\/discord\/api\/v10\/channels\/([1-9]\d{15,21})\/messages(?:\/([1-9]\d{15,21}))?$/.exec(pathname);
   if (bot || pathname === discordHook) {
     if (bot ? auth !== "Bot " + keys.discord : !!auth) return denied(res);
+    if (headers["user-agent"] !== "DiscordBot (https://github.com/eliza-research/autogtm, 0.1.0)") return invalid(res);
     if (url.search !== (bot ? "" : "?wait=true")) return invalid(res);
     const channel_id = bot ? bot[1] : "111222333444555666";
     if (bot?.[2] && method === "GET") {
@@ -51,7 +57,8 @@ function broadcast(req: ParsedRequest, res: ServerResponse, state: State) {
       return sent ? sendJson(res, 200, sent) : sendJson(res, 404, { error: "Unknown message" });
     }
     if (method !== "POST" || bot?.[2] || !exact(discord, body)) return invalid(res);
-    if (state.discord.length >= 100) return limited(res);
+    if (state.discord.length >= 100) return sendJson(res, 429,
+      { message: "Rate limited", retry_after: 36.5, global: false }, { "retry-after": "37" });
     const id = "987654321098765" + String(432 + state.discord.length);
     const entry = { id, channel_id, content: body.content };
     state.discord.push(entry);
@@ -60,22 +67,30 @@ function broadcast(req: ParsedRequest, res: ServerResponse, state: State) {
   if (method !== "POST" || url.search) return invalid(res);
   if (pathname === "/telegram/bot" + keys.telegram + "/sendMessage") {
     if (auth) return denied(res);
-    if (!exact(telegram, body)) return invalid(res);
-    if (body.chat_id === "-100123456" || state.telegram >= 100) return limited(res);
-    const chat = body.chat_id.startsWith("@") ? { id: -10099887766, username: body.chat_id.slice(1) } : { id: body.chat_id };
+    if (!exact(telegram, body) || !body.chat_id) return invalid(res);
+    if (body.chat_id === -100123456 || state.telegram >= 100) return sendJson(res, 429,
+      { ok: false, error_code: 429, description: "Too Many Requests", parameters: { retry_after: 42 } }, { "retry-after": "37" });
+    const chat = typeof body.chat_id === "string"
+      ? { id: -10099887766, type: "channel", username: body.chat_id.slice(1) }
+      : { id: body.chat_id, type: body.chat_id < 0 ? "channel" : "private" };
     const message_id = 4242 + state.telegram++;
-    return sendJson(res, 200, { ok: true, result: { message_id, chat, text: body.text } });
+    return sendJson(res, 200, { ok: true, result: {
+      message_id, date: 1760000000, chat, text: body.text, link_preview_options: body.link_preview_options,
+    } });
   }
   if (pathname === "/slack/api/chat.postMessage") {
-    if (auth !== "Bearer " + keys.slack) return denied(res);
+    if (!auth) return denied(res);
+    if (auth !== "Bearer " + keys.slack) return sendJson(res, 200, { ok: false, error: "invalid_auth" });
     if (!exact(slack, body)) return invalid(res);
-    if (state.slack >= 100) return limited(res);
+    if (state.slack >= 100) return slackLimited(res);
     const ts = "1760000000.000" + String(100 + state.slack++);
-    return sendJson(res, 200, { ok: true, channel: body.channel, ts });
+    return sendJson(res, 200, {
+      ok: true, channel: body.channel, ts, message: { type: "message", text: body.text, ts },
+    });
   }
   if (pathname === slackHook) {
     if (auth || !exact(hook, body)) return invalid(res);
-    if (state.slack >= 100) return limited(res);
+    if (state.slack >= 100) return slackLimited(res);
     const id = "req-abc" + String(122 + state.slack++);
     return sendBytes(res, 200, new TextEncoder().encode("ok"), "text/plain", { "x-slack-req-id": id });
   }

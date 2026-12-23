@@ -43,7 +43,7 @@ async function exchange(port, path, { as, headers, body, method, status = 200, f
   requireThat(response.complete && [status].flat().includes(response.statusCode), "unexpected HTTP " + response.statusCode);
   if (format === "headers") return response.headersDistinct;
   const media = response.headers["content-type"]?.split(";")[0].trim().toLowerCase();
-  requireThat(media === (format === "html" ? "text/html" : "application/json"), "incorrect media type");
+  requireThat(media === (format === "html" ? "text/html" : format === "problem" ? "application/problem+json" : "application/json"), "incorrect media type");
   const raw = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
   return format === "html" ? raw : JSON.parse(raw);
 }
@@ -359,7 +359,11 @@ export async function checkContract(name, port, report, probe = providerProbes[n
     professional: "/v2/me?projection=(id)", threads: "/v1.0/me?fields=id", pinterest: "/v5/user_account",
     "page-reels": "/v27.0/me?fields=id,category",
   }[name];
-  if (protectedRoute) await call(protectedRoute, {status: 401});
+  if (protectedRoute) {
+    const status = { threads: 400, "page-reels": 400, community: 403 }[name] ?? 401;
+    await call(protectedRoute, { status, format: name === "social" ? "problem" : "json" });
+    if (status !== 401) await call(protectedRoute, { as: "invalid", status: 401 });
+  }
   await probe(call, report);
   requireThat(report.omittedFields.length === 0, "required fields omitted");
 }

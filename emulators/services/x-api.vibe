@@ -24,6 +24,7 @@ const unreadable = (resource: "tweet" | "user", parameter: string, value: string
 });
 
 const lists: Record<string, readonly string[]> = Object.fromEntries(Object.entries({
+  "post.fields": "attachments,created_at,entities,id,public_metrics,text",
   "tweet.fields": "article,attachments,author_id,card_uri,community_id,context_annotations,conversation_id,created_at," +
     "display_text_range,edit_controls,edit_history_tweet_ids,entities,geo,id,in_reply_to_user_id,lang,media_metadata," +
     "non_public_metrics,note_tweet,organic_metrics,possibly_sensitive,promoted_metrics,public_metrics,referenced_tweets," +
@@ -55,6 +56,8 @@ type Kind = keyof typeof scopes;
 
 effect function options(url: URL, kind: Kind, extra: readonly string[] = [], page?: readonly [number, number, number]) {
   const allowed = ["expansions", ...scopes[kind], ...extra, ...(page ? ["max_results", "pagination_token"] : [])];
+  const modern = kind === "tweet" && /^\/2\/tweets\/\d+$/.test(url.pathname) && url.searchParams.has("post.fields");
+  if (modern && !url.searchParams.has("tweet.fields")) allowed.push("post.fields");
   const errors: object[] = [];
   const seen = new Map<string, Set<string>>();
   for (const [name, value] of url.searchParams) {
@@ -83,6 +86,7 @@ effect function options(url: URL, kind: Kind, extra: readonly string[] = [], pag
   if (page && raw !== null && (!/^\d+$/.test(raw) || max < page[0] || max > page[1])) errors.push({ parameters: { max_results: [raw] },
     message: "The `max_results` query parameter value [" + raw + "] is not between " + page[0] + " and " + page[1] });
   if (errors.length) throw invalid(...errors);
+  if (modern && seen.get("expansions")?.has("author_id")) seen.get("post.fields")?.add("author_id");
   return { fields: (name: string) => seen.get(name) ?? new Set<string>(), expand: seen.get("expansions") ?? new Set<string>(), max, url };
 }
 type Options = Effect.Success<ReturnType<typeof options>>;
@@ -242,19 +246,21 @@ export function xApi(base: Metrics, start = Date.now(), retainText: RetainXText 
   const pick = (all: Record<string, unknown>, fields: Set<string>, always: readonly string[]) =>
     Object.fromEntries(Object.entries(all).filter(([key, value]) => value !== undefined && (always.includes(key) || fields.has(key))));
 
-  function tweetView(tweet: Tweet, fields: Set<string>) {
+  function tweetView(tweet: Tweet, fields: Set<string>, modern = false) {
     const created = Date.parse(tweet.created_at);
+    const history = modern ? "edit_history_post_ids" : "edit_history_tweet_ids";
+    const { retweet_count, ...counters } = tweet.base;
     return pick({
-      id: tweet.id, text: tweet.text, edit_history_tweet_ids: [tweet.id], author_id: tweet.author_id, created_at: tweet.created_at,
+      id: tweet.id, text: tweet.text, [history]: [tweet.id], author_id: tweet.author_id, created_at: tweet.created_at,
       conversation_id: tweet.conversation_id, in_reply_to_user_id: tweet.in_reply_to_user_id, referenced_tweets: tweet.referenced_tweets,
       reply_settings: tweet.reply_settings, attachments: tweet.attachments, entities: entities(tweet.text ?? ""), lang: "en",
       possibly_sensitive: false, display_text_range: [0, Array.from(tweet.text ?? "").length],
       edit_controls: { edits_remaining: 5, is_edit_eligible: !tweet.poll, editable_until: new Date(created + 3_600_000).toISOString() },
-      public_metrics: { ...tweet.base, like_count: tweet.base.like_count + into(likes, tweet.id).length,
-        retweet_count: tweet.base.retweet_count + references(tweet, "retweeted"),
+      public_metrics: { ...counters, like_count: tweet.base.like_count + into(likes, tweet.id).length,
+        [modern ? "repost_count" : "retweet_count"]: retweet_count + references(tweet, "retweeted"),
         reply_count: tweet.base.reply_count + references(tweet, "replied_to"),
         quote_count: tweet.base.quote_count + references(tweet, "quoted") },
-    }, fields, ["id", "text", "edit_history_tweet_ids"]);
+    }, fields, ["id", "text", history]);
   }
   function userView(user: typeof xUsers[number], fields: Set<string>) {
     const authored = live().filter(tweet => tweet.author_id === user.id).sort(newest);
@@ -328,7 +334,8 @@ export function xApi(base: Metrics, start = Date.now(), retainText: RetainXText 
       const item = tweets.get(tweetId);
       return unreadable("tweet", single ? "id" : "ids", tweetId, !!item && !item.deleted);
     });
-    const data = found.map(item => tweetView(item, o.fields("tweet.fields")));
+    const modern = o.url.searchParams.has("post.fields");
+    const data = found.map(item => tweetView(item, o.fields(modern ? "post.fields" : "tweet.fields"), modern));
     return { ...(data.length ? { data: single ? data[0] : data } : {}), ...includes(o, { tweets: found }), ...(errors.length ? { errors } : {}) };
   }
   function userResult(o: Options, keys: readonly string[], parameter: string, single: boolean, me?: { id: string; protected: boolean }) {

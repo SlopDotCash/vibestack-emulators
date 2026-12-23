@@ -1,0 +1,469 @@
+[
+  {
+    "service": "apollo",
+    "runner": "apollo",
+    "status": 200,
+    "url": "https://api.apollo.io/api/v1/auth/health",
+    "path": "/api/v1/auth/health",
+    "observedAt": "2026-12-23T10:02:48.298Z",
+    "shape": {
+      "healthy": true,
+      "is_logged_in": false
+    }
+  },
+  {
+    "service": "apollo",
+    "runner": "apollo",
+    "status": 422,
+    "url": "https://api.apollo.io/api/v1/users/api_profile",
+    "path": "/api/v1/users/api_profile",
+    "observedAt": "2026-12-23T10:02:48.639Z",
+    "shape": {
+      "deprecation": {
+        "changelog": "string",
+        "fields": [
+          "string"
+        ],
+        "replacement": "string",
+        "sunset": "string"
+      },
+      "error": "string",
+      "error_details": {
+        "code": "AUTH.AUTHENTICATION.API_KEY_REQUIRED",
+        "context": {},
+        "message": "string",
+        "suggestions": [
+          {
+            "header": "string",
+            "label": "string"
+          },
+          {
+            "label": "string",
+            "url": "string"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "service": "mail",
+    "runner": "mail",
+    "status": 401,
+    "url": "https://gmail.googleapis.com/gmail/v1/users/me/profile?fields=emailAddress",
+    "path": "/gmail/v1/users/me/profile?fields=emailAddress",
+    "observedAt": "2026-12-23T10:02:48.978Z",
+    "shape": {
+      "error": {
+        "code": 401,
+        "details": [
+          {
+            "@type": "string",
+            "domain": "string",
+            "metadata": {
+              "method": "string",
+              "service": "string"
+            },
+            "reason": "CREDENTIALS_MISSING"
+          }
+        ],
+        "errors": [
+          {
+            "domain": "string",
+            "location": "string",
+            "locationType": "string",
+            "message": "string",
+            "reason": "required"
+          }
+        ],
+        "message": "string",
+        "status": "UNAUTHENTICATED"
+      }
+    }
+  },
+  {
+    "service": "mail",
+    "runner": "mail",
+    "status": 401,
+    "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/example?format=metadata",
+    "path": "/gmail/v1/users/me/messages/example?format=metadata",
+    "observedAt": "2026-12-23T10:02:49.012Z",
+    "shape": {
+      "error": {
+        "code": 401,
+        "details": [
+          {
+            "@type": "string",
+            "domain": "string",
+            "metadata": {
+              "method": "string",
+              "service": "string"
+            },
+            "reason": "CREDENTIALS_MISSING"
+          }
+        ],
+        "errors": [
+          {
+            "domain": "string",
+            "location": "string",
+            "locationType": "string",
+            "message": "string",
+            "reason": "required"
+          }
+        ],
+        "message": "string",
+        "status": "UNAUTHENTICATED"
+      }
+    }
+  },
+  {
+    "service": "mail",
+    "runner": "mail",
+    "status": 401,
+    "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/example?format=full",
+    "path": "/gmail/v1/users/me/messages/example?format=full",
+    "observedAt": "2026-12-23T10:02:49.292Z",
+    "shape": {
+      "error": {
+        "code": 401,
+        "details": [
+          {
+            "@type": "string",
+            "domain": "string",
+            "metadata": {
+              "method": "string",
+              "service": "string"
+            },
+            "reason": "CREDENTIALS_MISSING"
+          }
+        ],
+        "errors": [
+          {
+            "domain": "string",
+            "location": "string",
+            "locationType": "string",
+            "message": "string",
+            "reason": "required"
+          }
+        ],
+        "message": "string",
+        "status": "UNAUTHENTICATED"
+      }
+    }
+  },
+  {
+    "service": "mail",
+    "runner": "mail",
+    "status": 401,
+    "url": "https://gmail.googleapis.com/gmail/v1/users/me/threads/example?format=metadata",
+    "path": "/gmail/v1/users/me/threads/example?format=metadata",
+    "observedAt": "2026-12-23T10:02:49.452Z",
+    "shape": {
+      "error": {
+        "code": 401,
+        "details": [
+          {
+            "@type": "string",
+            "domain": "string",
+            "metadata": {
+              "method": "string",
+              "service": "string"
+            },
+            "reason": "CREDENTIALS_MISSING"
+          }
+        ],
+        "errors": [
+          {
+            "domain": "string",
+            "location": "string",
+            "locationType": "string",
+            "message": "string",
+            "reason": "required"
+          }
+        ],
+        "message": "string",
+        "status": "UNAUTHENTICATED"
+      }
+    }
+  },
+  {
+    "service": "instantly",
+    "runner": "instantly",
+    "status": 401,
+    "url": "https://api.instantly.ai/api/v2/emails?mode=emode_all&email_type=received&latest_of_thread=false&preview_only=false&limit=1",
+    "path": "/api/v2/emails?mode=emode_all&email_type=received&latest_of_thread=false&preview_only=false&limit=1",
+    "observedAt": "2026-12-23T10:02:49.773Z",
+    "shape": {
+      "error": "string",
+      "message": "string",
+      "statusCode": 401
+    }
+  },
+  {
+    "service": "page-reels",
+    "runner": "page-reels",
+    "status": 400,
+    "url": "https://graph.facebook.com/v27.0/me?fields=id,category",
+    "path": "/v27.0/me?fields=id,category",
+    "observedAt": "2026-12-23T10:02:50.117Z",
+    "shape": {
+      "error": {
+        "code": 2500,
+        "fbtrace_id": "string",
+        "message": "string",
+        "type": "string"
+      }
+    }
+  },
+  {
+    "service": "facebook",
+    "runner": "social",
+    "status": 400,
+    "url": "https://graph.facebook.com/v27.0/me?fields=id",
+    "path": "/v27.0/me?fields=id",
+    "observedAt": "2026-12-23T10:02:50.138Z",
+    "shape": {
+      "error": {
+        "code": 2500,
+        "fbtrace_id": "string",
+        "message": "string",
+        "type": "string"
+      }
+    }
+  },
+  {
+    "service": "instagram",
+    "runner": "social",
+    "status": 400,
+    "url": "https://graph.facebook.com/v27.0/me?fields=instagram_business_account",
+    "path": "/v27.0/me?fields=instagram_business_account",
+    "observedAt": "2026-12-23T10:02:50.185Z",
+    "shape": {
+      "error": {
+        "code": 2500,
+        "fbtrace_id": "string",
+        "message": "string",
+        "type": "string"
+      }
+    }
+  },
+  {
+    "service": "threads",
+    "runner": "threads",
+    "status": 400,
+    "url": "https://graph.threads.com/v1.0/me?fields=id",
+    "path": "/v1.0/me?fields=id",
+    "observedAt": "2026-12-23T10:02:50.519Z",
+    "shape": {
+      "error": {
+        "code": 190,
+        "fbtrace_id": "string",
+        "message": "string",
+        "type": "string"
+      }
+    }
+  },
+  {
+    "service": "professional",
+    "runner": "professional",
+    "status": 401,
+    "url": "https://api.linkedin.com/v2/me?projection=(id)",
+    "path": "/v2/me?projection=(id)",
+    "observedAt": "2026-12-23T10:02:50.804Z",
+    "shape": {
+      "code": "EMPTY_ACCESS_TOKEN",
+      "message": "string",
+      "serviceErrorCode": 65604,
+      "status": 401
+    }
+  },
+  {
+    "service": "pinterest",
+    "runner": "pinterest",
+    "status": 401,
+    "url": "https://api.pinterest.com/v5/user_account",
+    "path": "/v5/user_account",
+    "observedAt": "2026-12-23T10:02:51.056Z",
+    "shape": {
+      "code": 2,
+      "message": "string",
+      "status": "failure"
+    }
+  },
+  {
+    "service": "x",
+    "runner": "social",
+    "status": 401,
+    "url": "https://api.x.com/2/users/me",
+    "path": "/2/users/me",
+    "observedAt": "2026-12-23T10:02:51.181Z",
+    "shape": {
+      "detail": "string",
+      "status": 401,
+      "title": "string",
+      "type": "string"
+    }
+  },
+  {
+    "service": "youtube",
+    "runner": "social",
+    "status": 403,
+    "url": "https://www.googleapis.com/youtube/v3/channels?part=id&mine=true",
+    "path": "/youtube/v3/channels?part=id&mine=true",
+    "observedAt": "2026-12-23T10:02:51.566Z",
+    "shape": {
+      "error": {
+        "code": 403,
+        "details": [
+          {
+            "@type": "string",
+            "domain": "string",
+            "metadata": {
+              "service": "string"
+            },
+            "reason": "ACCESS_DENIED"
+          },
+          {
+            "@type": "string",
+            "locale": "string",
+            "message": "string"
+          }
+        ],
+        "errors": [
+          {
+            "domain": "string",
+            "message": "string",
+            "reason": "forbidden"
+          }
+        ],
+        "message": "string",
+        "status": "PERMISSION_DENIED"
+      }
+    }
+  },
+  {
+    "service": "community",
+    "runner": "community",
+    "status": 403,
+    "url": "https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&videoId=M7lc1UVf-VE&maxResults=1&order=time&textFormat=plainText",
+    "path": "/youtube/v3/commentThreads?part=snippet&videoId=M7lc1UVf-VE&maxResults=1&order=time&textFormat=plainText",
+    "observedAt": "2026-12-23T10:02:51.628Z",
+    "shape": {
+      "error": {
+        "code": 403,
+        "details": [
+          {
+            "@type": "string",
+            "domain": "string",
+            "metadata": {
+              "service": "string"
+            },
+            "reason": "ACCESS_DENIED"
+          },
+          {
+            "@type": "string",
+            "locale": "string",
+            "message": "string"
+          }
+        ],
+        "errors": [
+          {
+            "domain": "string",
+            "message": "string",
+            "reason": "forbidden"
+          }
+        ],
+        "message": "string",
+        "status": "PERMISSION_DENIED"
+      }
+    }
+  },
+  {
+    "service": "tiktokapis",
+    "runner": "social",
+    "status": 401,
+    "url": "https://open.tiktokapis.com/v2/user/info/?fields=open_id",
+    "path": "/v2/user/info/?fields=open_id",
+    "observedAt": "2026-12-23T10:02:51.927Z",
+    "shape": {
+      "data": {},
+      "error": {
+        "code": "access_token_invalid",
+        "log_id": "string",
+        "message": "string"
+      }
+    }
+  },
+  {
+    "service": "bsky",
+    "runner": "social",
+    "status": 401,
+    "url": "https://bsky.social/xrpc/com.atproto.server.getSession",
+    "path": "/xrpc/com.atproto.server.getSession",
+    "observedAt": "2026-12-23T10:02:52.249Z",
+    "shape": {
+      "error": "string",
+      "message": "string"
+    }
+  },
+  {
+    "service": "mastodon",
+    "runner": "social",
+    "status": 401,
+    "url": "https://mastodon.social/api/v1/accounts/verify_credentials",
+    "path": "/api/v1/accounts/verify_credentials",
+    "observedAt": "2026-12-23T10:02:52.596Z",
+    "shape": {
+      "error": "string"
+    }
+  },
+  {
+    "service": "luma",
+    "runner": "outreach",
+    "status": 400,
+    "url": "https://public-api.luma.com/v1/calendars/events/list",
+    "path": "/luma/v1/calendars/events/list",
+    "observedAt": "2026-12-23T10:02:53.152Z",
+    "shape": {
+      "code": null,
+      "message": "string"
+    }
+  },
+  {
+    "service": "luma",
+    "runner": "outreach",
+    "status": 400,
+    "url": "https://public-api.luma.com/v1/calendar/list-events",
+    "path": "/luma/v1/calendar/list-events",
+    "observedAt": "2026-12-23T10:02:53.279Z",
+    "shape": {
+      "code": null,
+      "message": "string"
+    }
+  },
+  {
+    "service": "eventbriteapi",
+    "runner": "outreach",
+    "status": 401,
+    "url": "https://www.eventbriteapi.com/v3/organizations/1234/events/?expand=venue&status=live",
+    "path": "/eventbrite/v3/organizations/1234/events/?expand=venue&status=live",
+    "observedAt": "2026-12-23T10:02:53.645Z",
+    "shape": {
+      "error": "string",
+      "error_description": "string",
+      "status_code": 401
+    }
+  },
+  {
+    "service": "eventbriteapi",
+    "runner": "outreach",
+    "status": 401,
+    "url": "https://www.eventbriteapi.com/v3/events/1234/?expand=venue",
+    "path": "/eventbrite/v3/events/1234/?expand=venue",
+    "observedAt": "2026-12-23T10:02:53.785Z",
+    "shape": {
+      "error": "string",
+      "error_description": "string",
+      "status_code": 401
+    }
+  }
+]

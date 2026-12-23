@@ -1,6 +1,7 @@
 // spec/index.md, "Story: Find and select"
 import type { ServerResponse } from "node:http";
 import { sendJson, type ParsedRequest } from "vibestack/emulate";
+import { outreachCredentials } from "./outreach.host.ts";
 
 const luma = {
   entries: [
@@ -10,7 +11,7 @@ const luma = {
         api_id: "evt-nyc-1", name: "SoHo AI Builders Demo Night",
         start_at: "2026-10-20T22:00:00Z", end_at: "2026-10-21T01:00:00Z", url: "https://lu.ma/soho-ai-builders",
         geo_address_json: { city: "Manhattan", address: "123 Crosby St", full_address: "123 Crosby St, New York, NY" },
-        is_free: true, max_capacity: 150,
+        max_capacity: 150,
       },
     },
     {
@@ -30,11 +31,19 @@ const luma = {
   ],
 };
 
+const managed = luma.entries.map(({ event }) => ({
+  id: event.api_id, calendar_id: "cal-nyc", platform: "luma", access: "manage", visibility: "public",
+  name: event.name, url: event.url, start_at: event.start_at, end_at: event.end_at ?? null,
+  location_type: event.meeting_url ? "zoom" : "offline", location_visibility: "public",
+  geo_address_json: event.geo_address_json ?? null, meeting_url: event.meeting_url ?? null,
+  max_capacity: event.max_capacity ?? null, registration_open: true, tags: [], submitted_by: null,
+}));
+
 const eventbrite = {
   id: "eb-9001", status: "live", name: { text: "NYC Hardware & Agent Summit" },
   url: "https://www.eventbrite.com/e/nyc-hardware-agent-summit-tickets-9001?aff=tracker",
   start: { utc: "2026-10-25T14:00:00Z" }, end: { utc: "2026-10-25T22:00:00Z" },
-  online_event: false, is_free: false, capacity: 300,
+  online_event: false, is_free: false, capacity: 300, listed: true, invite_only: false,
   venue: { name: "Pier 57", address: { city: "New York", localized_address_display: "25 11th Ave, New York, NY" } },
 };
 const canceled = {
@@ -49,24 +58,47 @@ export function eventRoutes(req: ParsedRequest, res: ServerResponse): void {
   const { pathname, headers, url } = req;
   const query = url.searchParams;
   const key = headers["x-luma-api-key"];
-  if (pathname === "/luma/calendar/get-items" || pathname === "/luma/v1/calendar/list-events") {
-    const publicRead = pathname === "/luma/calendar/get-items";
-    if (headers.authorization || (publicRead ? key !== undefined : key !== "luma-secret-api-key-12345")) {
-      return sendJson(res, 401, { error: "Invalid calendar credentials" });
+  const current = pathname === "/luma/v1/calendars/events/list";
+  const publicRead = pathname === "/luma/calendar/get-items";
+  if (current || publicRead || pathname === "/luma/v1/calendar/list-events") {
+    if (!publicRead && key === undefined && !headers.authorization) {
+      return sendJson(res, 400, { message: "Please provide an API key.", code: null });
     }
-    if (!publicRead && !query.size) return sendJson(res, 200, luma);
-    if (query.size !== 1 || !query.has("calendar_api_id")) return sendJson(res, 400, { error: "Expected calendar ID" });
+    if (headers.authorization || (publicRead ? key !== undefined : key !== outreachCredentials.luma)) {
+      return sendJson(res, 401, { message: "Invalid calendar credentials", code: null });
+    }
     const calendar = query.get("calendar_api_id");
-    if (calendar === "cal-limited") return sendJson(res, 429, { error: "Rate limited" });
-    if (calendar === "cal-nyc") return sendJson(res, 200, luma);
+    const cursor = query.get("pagination_cursor");
+    if (query.size !== Number(calendar !== null) + Number(cursor !== null) || (current && calendar !== null) ||
+      (publicRead && !calendar) || (cursor !== null && cursor !== "page/2")) {
+      return sendJson(res, 400, { message: "Invalid calendar query", code: null });
+    }
+    if (calendar === "cal-limited") return sendJson(res, 429, { message: "You’ve exceeded our rate limit. Please try again later.", code: null });
+    if (!calendar || calendar === "cal-nyc") {
+      const events = current ? managed : luma.entries;
+      return sendJson(res, 200, cursor
+        ? { entries: events.slice(1), has_more: false }
+        : { entries: events.slice(0, 1), has_more: true, next_cursor: "page/2" });
+    }
   } else if (pathname.startsWith("/eventbrite/v3/")) {
-    if (key !== undefined || headers.authorization !== "Bearer eb-secret-token-67890") {
-      return sendJson(res, 401, { error: "Invalid event credentials" });
+    if (!headers.authorization && key === undefined) {
+      return sendJson(res, 401, { error: "NO_AUTH", error_description: "An OAuth token is required for all requests", status_code: 401 });
+    }
+    if (key !== undefined || headers.authorization !== "Bearer " + outreachCredentials.eventbrite) {
+      return sendJson(res, 401, { error: "INVALID_AUTH", error_description: "Invalid event credentials", status_code: 401 });
     }
     if (query.get("expand") !== "venue") return sendJson(res, 400, { error: "Expected venue expansion" });
     if (pathname === "/eventbrite/v3/events/eb-9001/" && query.size === 1) return sendJson(res, 200, eventbrite);
-    if (pathname === "/eventbrite/v3/organizations/org-nyc/events/" && query.size === 2 && query.get("status") === "live") {
-      return sendJson(res, 200, { events: [eventbrite, canceled] });
+    if (pathname === "/eventbrite/v3/organizations/org-nyc/events/" && query.get("status") === "live") {
+      const cursor = query.get("continuation");
+      if (query.size !== 2 + Number(cursor !== null) || (cursor !== null && cursor !== "page/2")) {
+        return sendJson(res, 400, { error: "Invalid listing query" });
+      }
+      return sendJson(res, 200, {
+        events: [cursor ? canceled : eventbrite],
+        pagination: { page_size: 1, page_count: 2, object_count: 2, page_number: cursor ? 2 : 1,
+          has_more_items: !cursor, continuation: cursor ? "page/3" : "page/2" },
+      });
     }
   }
   return sendJson(res, 404, { error: "Unknown event source" });

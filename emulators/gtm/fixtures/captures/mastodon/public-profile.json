@@ -1,0 +1,161 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-23T09:55:31.265Z",
+  "request": {
+    "method": "GET",
+    "url": "https://mastodon.social/api/v1/accounts/13179",
+    "headers": {}
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "headers": {}
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "acct": {
+          "kind": "string"
+        },
+        "avatar": {
+          "kind": "string"
+        },
+        "avatar_description": {
+          "kind": "string"
+        },
+        "avatar_static": {
+          "kind": "string"
+        },
+        "bot": {
+          "kind": "boolean"
+        },
+        "created_at": {
+          "kind": "string",
+          "volatile": "iso-date"
+        },
+        "discoverable": {
+          "kind": "boolean"
+        },
+        "display_name": {
+          "kind": "string"
+        },
+        "emojis": {
+          "kind": "array",
+          "item": {
+            "kind": "unknown"
+          },
+          "empty": true
+        },
+        "feature_approval": {
+          "kind": "object",
+          "fields": {
+            "automatic": {
+              "kind": "array",
+              "item": {
+                "kind": "string"
+              }
+            },
+            "current_user": {
+              "kind": "string"
+            },
+            "manual": {
+              "kind": "array",
+              "item": {
+                "kind": "unknown"
+              },
+              "empty": true
+            }
+          }
+        },
+        "fields": {
+          "kind": "array",
+          "item": {
+            "kind": "object",
+            "fields": {
+              "name": {
+                "kind": "string"
+              },
+              "value": {
+                "kind": "string"
+              },
+              "verified_at": {
+                "kind": "string",
+                "volatile": "iso-date"
+              }
+            }
+          }
+        },
+        "followers_count": {
+          "kind": "number"
+        },
+        "following_count": {
+          "kind": "number"
+        },
+        "group": {
+          "kind": "boolean"
+        },
+        "header": {
+          "kind": "string"
+        },
+        "header_description": {
+          "kind": "string"
+        },
+        "header_static": {
+          "kind": "string"
+        },
+        "hide_collections": {
+          "kind": "boolean"
+        },
+        "id": {
+          "kind": "string"
+        },
+        "indexable": {
+          "kind": "boolean"
+        },
+        "last_status_at": {
+          "kind": "string"
+        },
+        "locked": {
+          "kind": "boolean"
+        },
+        "noindex": {
+          "kind": "boolean"
+        },
+        "note": {
+          "kind": "string"
+        },
+        "roles": {
+          "kind": "array",
+          "item": {
+            "kind": "unknown"
+          },
+          "empty": true
+        },
+        "show_featured": {
+          "kind": "boolean"
+        },
+        "show_media": {
+          "kind": "boolean"
+        },
+        "show_media_replies": {
+          "kind": "boolean"
+        },
+        "statuses_count": {
+          "kind": "number"
+        },
+        "uri": {
+          "kind": "string"
+        },
+        "url": {
+          "kind": "string"
+        },
+        "username": {
+          "kind": "string"
+        }
+      }
+    }
+  }
+}

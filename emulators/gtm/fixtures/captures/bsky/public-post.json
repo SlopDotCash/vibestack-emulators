@@ -1,0 +1,374 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-23T09:55:29.608Z",
+  "request": {
+    "method": "GET",
+    "url": "https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts?uris=at%3A%2F%2Fdid%3Aplc%3Az72i7hdynmk6r22z27h6tvur%2Fapp.bsky.feed.post%2F3n4nsllwo622v",
+    "headers": {}
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "headers": {}
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "posts": {
+          "kind": "array",
+          "item": {
+            "kind": "object",
+            "fields": {
+              "author": {
+                "kind": "object",
+                "fields": {
+                  "associated": {
+                    "kind": "object",
+                    "fields": {
+                      "activitySubscription": {
+                        "kind": "object",
+                        "fields": {
+                          "allowSubscriptions": {
+                            "kind": "string"
+                          }
+                        }
+                      },
+                      "chat": {
+                        "kind": "object",
+                        "fields": {
+                          "allowIncoming": {
+                            "kind": "string"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "avatar": {
+                    "kind": "string"
+                  },
+                  "banner": {
+                    "kind": "string"
+                  },
+                  "createdAt": {
+                    "kind": "string",
+                    "volatile": "iso-date"
+                  },
+                  "did": {
+                    "kind": "string"
+                  },
+                  "displayName": {
+                    "kind": "string"
+                  },
+                  "handle": {
+                    "kind": "string"
+                  },
+                  "labels": {
+                    "kind": "array",
+                    "item": {
+                      "kind": "unknown"
+                    },
+                    "empty": true
+                  },
+                  "status": {
+                    "kind": "object",
+                    "fields": {
+                      "cid": {
+                        "kind": "string"
+                      },
+                      "embed": {
+                        "kind": "object",
+                        "fields": {
+                          "$type": {
+                            "kind": "string"
+                          },
+                          "external": {
+                            "kind": "object",
+                            "fields": {
+                              "description": {
+                                "kind": "string"
+                              },
+                              "thumb": {
+                                "kind": "string"
+                              },
+                              "title": {
+                                "kind": "string"
+                              },
+                              "uri": {
+                                "kind": "string"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "expiresAt": {
+                        "kind": "string",
+                        "volatile": "iso-date"
+                      },
+                      "isActive": {
+                        "kind": "boolean"
+                      },
+                      "labels": {
+                        "kind": "array",
+                        "item": {
+                          "kind": "unknown"
+                        },
+                        "empty": true
+                      },
+                      "record": {
+                        "kind": "object",
+                        "fields": {
+                          "$type": {
+                            "kind": "string"
+                          },
+                          "createdAt": {
+                            "kind": "string",
+                            "volatile": "iso-date"
+                          },
+                          "durationMinutes": {
+                            "kind": "number"
+                          },
+                          "embed": {
+                            "kind": "object",
+                            "fields": {
+                              "$type": {
+                                "kind": "string"
+                              },
+                              "external": {
+                                "kind": "object",
+                                "fields": {
+                                  "$type": {
+                                    "kind": "string"
+                                  },
+                                  "description": {
+                                    "kind": "string"
+                                  },
+                                  "thumb": {
+                                    "kind": "object",
+                                    "fields": {
+                                      "$type": {
+                                        "kind": "string"
+                                      },
+                                      "mimeType": {
+                                        "kind": "string"
+                                      },
+                                      "ref": {
+                                        "kind": "object",
+                                        "fields": {
+                                          "$link": {
+                                            "kind": "string"
+                                          }
+                                        }
+                                      },
+                                      "size": {
+                                        "kind": "number"
+                                      }
+                                    }
+                                  },
+                                  "title": {
+                                    "kind": "string"
+                                  },
+                                  "uri": {
+                                    "kind": "string"
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "status": {
+                            "kind": "string"
+                          }
+                        }
+                      },
+                      "status": {
+                        "kind": "string"
+                      },
+                      "uri": {
+                        "kind": "string"
+                      }
+                    }
+                  },
+                  "verification": {
+                    "kind": "object",
+                    "fields": {
+                      "trustedVerifierStatus": {
+                        "kind": "string"
+                      },
+                      "verifications": {
+                        "kind": "array",
+                        "item": {
+                          "kind": "unknown"
+                        },
+                        "empty": true
+                      },
+                      "verifiedStatus": {
+                        "kind": "string"
+                      }
+                    }
+                  }
+                }
+              },
+              "bookmarkCount": {
+                "kind": "number"
+              },
+              "cid": {
+                "kind": "string"
+              },
+              "embed": {
+                "kind": "object",
+                "fields": {
+                  "$type": {
+                    "kind": "string"
+                  },
+                  "external": {
+                    "kind": "object",
+                    "fields": {
+                      "description": {
+                        "kind": "string"
+                      },
+                      "thumb": {
+                        "kind": "string"
+                      },
+                      "title": {
+                        "kind": "string"
+                      },
+                      "uri": {
+                        "kind": "string"
+                      }
+                    }
+                  }
+                }
+              },
+              "indexedAt": {
+                "kind": "string",
+                "volatile": "iso-date"
+              },
+              "labels": {
+                "kind": "array",
+                "item": {
+                  "kind": "unknown"
+                },
+                "empty": true
+              },
+              "likeCount": {
+                "kind": "number"
+              },
+              "quoteCount": {
+                "kind": "number"
+              },
+              "record": {
+                "kind": "object",
+                "fields": {
+                  "$type": {
+                    "kind": "string"
+                  },
+                  "createdAt": {
+                    "kind": "string",
+                    "volatile": "iso-date"
+                  },
+                  "embed": {
+                    "kind": "object",
+                    "fields": {
+                      "$type": {
+                        "kind": "string"
+                      },
+                      "external": {
+                        "kind": "object",
+                        "fields": {
+                          "description": {
+                            "kind": "string"
+                          },
+                          "thumb": {
+                            "kind": "object",
+                            "fields": {
+                              "$type": {
+                                "kind": "string"
+                              },
+                              "mimeType": {
+                                "kind": "string"
+                              },
+                              "ref": {
+                                "kind": "object",
+                                "fields": {
+                                  "$link": {
+                                    "kind": "string"
+                                  }
+                                }
+                              },
+                              "size": {
+                                "kind": "number"
+                              }
+                            }
+                          },
+                          "title": {
+                            "kind": "string"
+                          },
+                          "uri": {
+                            "kind": "string"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "facets": {
+                    "kind": "array",
+                    "item": {
+                      "kind": "object",
+                      "fields": {
+                        "features": {
+                          "kind": "array",
+                          "item": {
+                            "kind": "object",
+                            "fields": {
+                              "$type": {
+                                "kind": "string"
+                              },
+                              "uri": {
+                                "kind": "string"
+                              }
+                            }
+                          }
+                        },
+                        "index": {
+                          "kind": "object",
+                          "fields": {
+                            "byteEnd": {
+                              "kind": "number"
+                            },
+                            "byteStart": {
+                              "kind": "number"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "langs": {
+                    "kind": "array",
+                    "item": {
+                      "kind": "string"
+                    }
+                  },
+                  "text": {
+                    "kind": "string"
+                  }
+                }
+              },
+              "replyCount": {
+                "kind": "number"
+              },
+              "repostCount": {
+                "kind": "number"
+              },
+              "uri": {
+                "kind": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

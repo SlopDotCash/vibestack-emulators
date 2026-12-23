@@ -273,6 +273,9 @@ effect function handle(state: State, origin: string, req: IncomingMessage) {
     throw new InvalidRequest();
   }
   if (req.method === "GET" && url === "/health") return answer(200, { service: "professional" });
+  if (req.method === "GET" && url === "/v2/me?projection=(id)" && req.headers.authorization === undefined) {
+    return answer(401, { status: 401, serviceErrorCode: 65604, code: "EMPTY_ACCESS_TOKEN", message: "Empty oauth2 access token" });
+  }
   if (req.headersDistinct.authorization?.length !== 1 || req.headers.authorization !== "Bearer rehearsal-linkedin") {
     return answer(401);
   }

@@ -15,6 +15,9 @@
     "qa/practice-actions.mjs",
     "qa/practice-walkthrough.mjs",
     "qa/board-parity.mjs",
+    "qa/openings-parity.mjs",
+    "qa/posts-parity.mjs",
+    "qa/anonymous-reads.mjs",
     "qa/gtm-contracts.mjs",
     "qa/gtm-social.mjs",
     "qa/gtm-traffic.mjs",
@@ -23,7 +26,7 @@
     "qa/gtm-engagement.mjs"
   ],
   "reviewed": "2026-12-23",
-  "scope": "A pass covers the listed fields and local controls on fresh managed processes. Missing required fields fail the check. Additional provider fields remain outside that minimum. Only the three stored public GET shapes have independent observations. No provider traffic, OAuth, publication, email, ad spend or registry stamp.",
+  "scope": "Local probes cover required fields and refusals. Separate replay suites compare the observed shapes of ten public job feeds, four social reads and anonymous diagnostic or denial responses. No authentication, application, messaging, publishing, ad spend or registry update occurs on a replay.",
   "services": {
     "boards": {
       "minimum": "Greenhouse, Lever and Ashby public job lists, nonempty titles, stored JSON shapes, Lever pagination.",
@@ -55,7 +58,8 @@
         "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/send",
         "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads/get",
         "https://developers.google.com/workspace/gmail/api/auth/scopes",
-        "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get"
+        "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get",
+        "https://developers.google.com/workspace/gmail/api/guides/handle-errors"
       ]
     },
     "community": {
@@ -80,7 +84,10 @@
         "https://docs.x.com/x-api/fundamentals/data-dictionary",
         "https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-facebook-login/get-started",
         "https://developers.facebook.com/documentation/instagram-platform/content-publishing/",
-        "https://developers.facebook.com/docs/instagram-platform/reference/instagram-media"
+        "https://developers.facebook.com/docs/instagram-platform/reference/instagram-media",
+        "https://api.x.com/2/openapi.json",
+        "https://docs.bsky.app/docs/api/app-bsky-feed-get-posts",
+        "https://docs.joinmastodon.org/methods/statuses/"
       ]
     },
     "professional": {
@@ -149,11 +156,14 @@
       "localOnly": "Fictional job listings, events and channels. No real application, RSVP, authorization or publication. A receipt only describes the local request.",
       "sources": [
         "https://developers.smartrecruiters.com/docs/posting-api",
-        "https://docs.luma.com/reference/calendar-list-events",
+        "https://docs.luma.com/reference/get_v1-calendars-events-list",
         "https://www.eventbrite.com/platform/api",
         "https://docs.discord.com/developers/resources/message",
         "https://core.telegram.org/bots/api#sendmessage",
-        "https://docs.slack.dev/reference/methods/chat.postMessage/"
+        "https://docs.slack.dev/reference/methods/chat.postMessage/",
+        "https://jobicy.com/jobs-rss-feed",
+        "https://himalayas.app/api",
+        "https://workable.readme.io/reference/jobs-1"
       ]
     }
   }

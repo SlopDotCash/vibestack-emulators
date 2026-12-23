@@ -44,3 +44,86 @@ export const pinsExample = Object.freeze({
 } as const);
 
 export type SocialChannel = keyof typeof socialExamples;
+
+// spec/index.md, "Story: Find and select"
+const published = "2026-10-10T12:00:00.000Z";
+const information = "https://workshop.example.com/";
+const picture = "https://media.example.com/workshop.jpg";
+const approvals = { automatic: ["public"], manual: [], current_user: "automatic" };
+
+function publicAccount(id: string, username: string, editor = false) {
+  const url = "https://social.example.com/@" + username;
+  const website = { name: "Site", value: information, verified_at: published };
+  return {
+    id, username, acct: username, display_name: username, locked: false, bot: false, discoverable: true,
+    indexable: true, group: false, created_at: published, note: "Workshop updates", url,
+    uri: "https://social.example.com/users/" + username, avatar: picture, avatar_static: picture,
+    avatar_description: "Studio", header: picture, header_static: picture, header_description: "Studio",
+    followers_count: 20, following_count: 4, statuses_count: 1, last_status_at: "2026-10-10",
+    hide_collections: false, show_media: true, show_media_replies: true, show_featured: true, noindex: false,
+    feature_approval: approvals, emojis: [], roles: [],
+    fields: editor ? [{ name: "Studio", value: "Field Notes", verified_at: null }, website] : [website],
+  };
+}
+
+const mastodonAccount = publicAccount(socialExamples.mastodon.accountId, "studio");
+const articleAuthor = publicAccount("904", "editor", true);
+const statusId = "9000000000000001";
+const publicStatus = {
+  id: statusId, created_at: published, in_reply_to_id: null, in_reply_to_account_id: null,
+  sensitive: false, spoiler_text: "", visibility: "public", language: "en",
+  uri: mastodonAccount.uri + "/statuses/" + statusId, url: mastodonAccount.url + "/" + statusId,
+  replies_count: 0, reblogs_count: 2, favourites_count: 7, quotes_count: 0, edited_at: null,
+  content: "<p>" + text + "</p>", reblog: null, application: { name: "Workshop", website: null },
+  account: mastodonAccount, media_attachments: [], mentions: [], tags: [], emojis: [], tagged_collections: [],
+  quote: null, poll: null, quote_approval: approvals,
+  card: {
+    url: information, title: "Workshop", description: "Schedule", language: "en", type: "link",
+    author_name: articleAuthor.display_name, author_url: articleAuthor.url, provider_name: "Studio",
+    provider_url: information, html: "", width: 640, height: 480, image: picture, image_description: "Studio",
+    embed_url: "", blurhash: "", published_at: null,
+    authors: [{ name: articleAuthor.display_name, url: articleAuthor.url, account: articleAuthor }],
+  },
+};
+
+const did = socialExamples.bluesky.accountId;
+const recordId = "at://" + did + "/app.bsky.feed.post/3zzzzzzzzzzzz";
+const cid = "bafyreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const external = { title: "Workshop", description: "Schedule", uri: information };
+const thumb = { $type: "blob", ref: { $link: cid }, mimeType: "image/jpeg", size: 1024 };
+const embed = { $type: "app.bsky.embed.external#view", external: { ...external, thumb: picture } };
+const recordEmbed = { $type: "app.bsky.embed.external", external: { ...external, thumb } };
+const author = {
+  did, handle: "operator.example.com", displayName: "Studio", avatar: picture, banner: picture,
+  associated: { chat: { allowIncoming: "none" }, activitySubscription: { allowSubscriptions: "followers" } },
+  labels: [], createdAt: published,
+  verification: { verifications: [], verifiedStatus: "none", trustedVerifierStatus: "none" },
+  status: {
+    uri: "at://" + did + "/app.bsky.actor.status/self", cid,
+    record: { $type: "app.bsky.actor.status", createdAt: published, durationMinutes: 60,
+      embed: { ...recordEmbed, external: { $type: "app.bsky.embed.external#external", ...recordEmbed.external } },
+      status: "app.bsky.actor.status#live" },
+    status: "app.bsky.actor.status#live", embed, labels: [], expiresAt: "2026-10-10T13:00:00.000Z", isActive: false,
+  },
+};
+const publicProfile = {
+  ...author, associated: { ...author.associated, feedgens: 0, labeler: false, lists: 0, starterPacks: 0 },
+  description: "Workshop updates", indexedAt: published, followersCount: 20, followsCount: 4, postsCount: 1,
+  pinnedPost: { cid, uri: recordId },
+};
+const publicPosts = { posts: [{
+  uri: recordId, cid, author, record: {
+    $type: "app.bsky.feed.post", createdAt: published, embed: recordEmbed, langs: ["en"], text: text + " " + information,
+    facets: [{ features: [{ $type: "app.bsky.richtext.facet#link", uri: information }],
+      index: { byteStart: text.length + 1, byteEnd: text.length + 1 + information.length } }],
+  },
+  embed, bookmarkCount: 0, replyCount: 0, repostCount: 2, likeCount: 7, quoteCount: 0,
+  indexedAt: published, labels: [],
+}] };
+
+export function publicSocialRead(route: string): object | undefined {
+  if (route === "/api/v1/statuses/" + statusId) return publicStatus;
+  if (route === "/api/v1/accounts/" + mastodonAccount.id) return mastodonAccount;
+  if (route === "/xrpc/app.bsky.actor.getProfile?actor=" + encodeURIComponent(did)) return publicProfile;
+  if (route === "/xrpc/app.bsky.feed.getPosts?uris=" + encodeURIComponent(recordId)) return publicPosts;
+}

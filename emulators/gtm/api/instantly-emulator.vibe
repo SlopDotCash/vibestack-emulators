@@ -85,11 +85,15 @@ export async function startInstantlyEmulator(port = 0): Promise<{ origin: string
       if (req.method === "GET" && req.pathname === "/health") return sendJson(res, 200, { service: "instantly" });
       if (req.pathname !== "/api/v2/emails") return sendJson(res, 404, { error: "Unknown route" });
       if (req.method !== "GET") return sendJson(res, 405, { error: "Read only" });
-      if (req.headers.authorization !== "Bearer rehearsal-instantly") return sendJson(res, 401, { error: "Unauthorized" });
+      if (req.headers.authorization !== "Bearer rehearsal-instantly") return sendJson(res, 401, {
+        statusCode: 401, error: "Unauthorized",
+        message: req.headers.authorization === undefined ? "Missing authorization header" : "Invalid authorization header",
+      });
       if (req.rawBytes.length || req.url.search.length > 2048) {
         return sendJson(res, 400, { error: "Invalid test request" });
       }
       const result = page(req.url.searchParams, ctx.getState());
+      if (result.status === 429) res.setHeader("Retry-After", "60");
       return sendJson(res, result.status, result.body);
     },
   });

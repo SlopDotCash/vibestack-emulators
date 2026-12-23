@@ -169,6 +169,9 @@ export function startXPostProbe() {
 export function startXMetricsProbe() {
   const count = (like_count: number | string) => ({ ...xPost, public_metrics: { ...xPost.public_metrics, like_count } });
   return probe("x", {
+    reposts: { ...xPost, public_metrics: { like_count: 1, reply_count: 2, repost_count: 0, impression_count: 4 } },
+    conflictingReposts: { ...xPost, public_metrics: { ...xPost.public_metrics, repost_count: 99 } },
+    missingReposts: { ...xPost, public_metrics: { like_count: 1, reply_count: 2 } },
     exact: xPost, otherPost: { ...xPost, id: "456" }, otherAuthor: { ...xPost, author_id: "102" },
     missing: { id: "123" }, video: { ...xPost, attachments: { media_keys: ["13_123"] } },
     nullMedia: { ...xPost, attachments: null }, negative: count(-1), fraction: count(0.5),
@@ -182,19 +185,28 @@ export function startXMetricsProbe() {
 
 export function startThreadsProbe() {
   const { accountId } = threadsExample;
-  return probe("threads", { redirect: 307, misdirected: 421, oversize: "oversize", conflict: "conflict" }, "redirect",
-    ({ route }, res, mode) => {
-      if (route === "GET /v1.0/me") return json(res, { id: accountId });
-      if (route !== "POST /v1.0/" + accountId + "/threads") return notFound(res);
-      if (mode === 307) res.writeHead(307, { location: "/private-value" });
-      if (mode === 421) res.writeHead(421);
-      if (mode === "oversize") res.write(repeatText(" ", 262144));
-      json(res, mode === "conflict" ? { id: "12", error: { message: "private-value" } } : { id: "12" });
-    });
+  return probe("threads", {
+    redirect: 307, misdirected: 421, oversize: "oversize", conflict: "conflict", expired: 190, invalid: 100,
+  }, "redirect", ({ route }, res, mode) => {
+    if (route === "GET /v1.0/me" && (mode === 190 || mode === 100)) {
+      res.statusCode = 400;
+      return json(res, { error: { type: "OAuthException", code: mode, message: "private-value" } });
+    }
+    if (route === "GET /v1.0/me") return json(res, { id: accountId });
+    if (route !== "POST /v1.0/" + accountId + "/threads") return notFound(res);
+    if (mode === 307) res.writeHead(307, { location: "/private-value" });
+    if (mode === 421) res.writeHead(421);
+    if (mode === "oversize") res.write(repeatText(" ", 262144));
+    json(res, mode === "conflict" ? { id: "12", error: { message: "private-value" } } : { id: "12" });
+  });
 }
 
 export function startContainerProbe() {
-  return probe("instagram", { processing: null }, "processing", ({ route }, res) => {
+  return probe("instagram", { processing: null, access: 2500, invalid: 100 }, "processing", ({ route }, res, code) => {
+    if (route === "GET /v27.0/me" && code !== null) {
+      res.statusCode = 400;
+      return json(res, { error: { type: "OAuthException", code, message: "private-value" } });
+    }
     if (route === "GET /v27.0/me") return json(res, instagramAccount);
     if (route === "POST /v27.0/103/media") return json(res, instagramContainer);
     if (route === "GET /v27.0/100") return json(res, instagramProcessing);

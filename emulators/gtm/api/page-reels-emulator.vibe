@@ -1,3 +1,4 @@
+import { graphDenied } from "./anonymous.vibe";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Schema as S } from "effect";
 import { sha256 } from "./shared.vibe";
@@ -285,6 +286,10 @@ export async function startPageReelsEmulator(port = 0, sequence = 100000, seed?:
     if (req.method === "GET") {
       if (!(!upload && (req.headers["content-length"] ?? "0") === "0" && req.headers["content-type"] === undefined)) throw invalid();
       if (path === "/health") return send(res, { service: "page-reels" });
+      if (req.headers.authorization === undefined && path === "/v27.0/me?fields=id,category") {
+        res.setHeader("www-authenticate", 'OAuth "Facebook Platform" "invalid_token"');
+        return send(res, graphDenied, 400);
+      }
     }
     const expected = (upload ? "OAuth " : "Bearer ") + "rehearsal-page-reels";
     if (req.headers.authorization !== expected) return send(res, {}, 401);

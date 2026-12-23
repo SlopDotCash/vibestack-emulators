@@ -110,7 +110,7 @@ export effect function xVideoEmulator(owner:string, sample:string, input:unknown
     if (mode === "lost-post") return {};
     return {data:{id:postId, edit_history_tweet_ids:[postId], ...(text === sample ? {text} : {})}};
   };
-  const lookup = effect (postId:string) => {
+  const lookup = effect (postId:string, modern = false) => {
     const item = posts.get(postId);
     if (!item?.created || !item.textHash || !item.assetHash) throw invalid();
     item.lookups++;
@@ -124,11 +124,11 @@ export effect function xVideoEmulator(owner:string, sample:string, input:unknown
       {rehearsal_text_sha256:item.textHash};
     return {
       data:{
-        id:postId,edit_history_tweet_ids:[postId],author_id:mode === "wrong-account" ? "909" : owner,...caption,
+        id:postId,[modern ? "edit_history_post_ids" : "edit_history_tweet_ids"]:[postId],author_id:mode === "wrong-account" ? "909" : owner,...caption,
         created_at:new Date(item.created - (mode === "stale" ? 86_400_000 : 0)).toISOString(),
         attachments:{media_keys:mode === "extra-media" ? [key,other] : [key]},
         public_metrics:mode === "missing-metrics" ? {impression_count:999} :
-          {like_count:8,reply_count:0,retweet_count:3,quote_count:4,impression_count:999},
+          {like_count:8,reply_count:0,...(modern ? {repost_count:3,bookmark_count:0} : {retweet_count:3}),quote_count:4,impression_count:999},
       },
       includes:{media:[{
         media_key:mode === "wrong-key" ? other : key,type:mode === "wrong-type" ? "photo" : "video",

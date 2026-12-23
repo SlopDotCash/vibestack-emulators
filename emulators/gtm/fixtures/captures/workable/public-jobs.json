@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-23T09:55:27.419Z",
+  "request": {
+    "method": "GET",
+    "url": "https://apply.workable.com/api/v1/widget/accounts/empatica?details=true",
+    "headers": {}
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "headers": {}
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "description": {
+          "kind": "string"
+        },
+        "jobs": {
+          "kind": "array",
+          "item": {
+            "kind": "object",
+            "fields": {
+              "application_url": {
+                "kind": "string"
+              },
+              "city": {
+                "kind": "string"
+              },
+              "code": {
+                "kind": "string"
+              },
+              "country": {
+                "kind": "string"
+              },
+              "created_at": {
+                "kind": "string"
+              },
+              "department": {
+                "kind": "string"
+              },
+              "description": {
+                "kind": "string"
+              },
+              "education": {
+                "kind": "union",
+                "variants": [
+                  {
+                    "kind": "string"
+                  },
+                  {
+                    "kind": "null"
+                  }
+                ]
+              },
+              "employment_type": {
+                "kind": "string"
+              },
+              "experience": {
+                "kind": "string"
+              },
+              "function": {
+                "kind": "string"
+              },
+              "industry": {
+                "kind": "string"
+              },
+              "locations": {
+                "kind": "array",
+                "item": {
+                  "kind": "object",
+                  "fields": {
+                    "city": {
+                      "kind": "string"
+                    },
+                    "country": {
+                      "kind": "string"
+                    },
+                    "countryCode": {
+                      "kind": "string"
+                    },
+                    "hidden": {
+                      "kind": "boolean"
+                    },
+                    "region": {
+                      "kind": "string"
+                    }
+                  }
+                }
+              },
+              "published_on": {
+                "kind": "string"
+              },
+              "shortcode": {
+                "kind": "string"
+              },
+              "shortlink": {
+                "kind": "string"
+              },
+              "state": {
+                "kind": "string"
+              },
+              "telecommuting": {
+                "kind": "boolean"
+              },
+              "title": {
+                "kind": "string"
+              },
+              "url": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "name": {
+          "kind": "string"
+        }
+      }
+    }
+  }
+}

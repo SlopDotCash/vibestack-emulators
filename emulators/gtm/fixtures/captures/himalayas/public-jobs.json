@@ -1,0 +1,151 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-23T09:55:05.336Z",
+  "request": {
+    "method": "GET",
+    "url": "https://himalayas.app/jobs/api?limit=20",
+    "headers": {}
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "headers": {}
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "comments": {
+          "kind": "string"
+        },
+        "jobs": {
+          "kind": "array",
+          "item": {
+            "kind": "object",
+            "fields": {
+              "applicationLink": {
+                "kind": "string"
+              },
+              "categories": {
+                "kind": "array",
+                "item": {
+                  "kind": "string"
+                }
+              },
+              "companyLogo": {
+                "kind": "string"
+              },
+              "companyName": {
+                "kind": "string"
+              },
+              "companySlug": {
+                "kind": "string"
+              },
+              "currency": {
+                "kind": "union",
+                "variants": [
+                  {
+                    "kind": "null"
+                  },
+                  {
+                    "kind": "string"
+                  }
+                ]
+              },
+              "description": {
+                "kind": "string"
+              },
+              "employmentType": {
+                "kind": "string"
+              },
+              "excerpt": {
+                "kind": "string"
+              },
+              "expiryDate": {
+                "kind": "number",
+                "volatile": "unix-timestamp"
+              },
+              "guid": {
+                "kind": "string"
+              },
+              "locationRestrictions": {
+                "kind": "array",
+                "item": {
+                  "kind": "string"
+                }
+              },
+              "maxSalary": {
+                "kind": "union",
+                "variants": [
+                  {
+                    "kind": "null"
+                  },
+                  {
+                    "kind": "number"
+                  }
+                ]
+              },
+              "minSalary": {
+                "kind": "union",
+                "variants": [
+                  {
+                    "kind": "null"
+                  },
+                  {
+                    "kind": "number"
+                  }
+                ]
+              },
+              "parentCategories": {
+                "kind": "array",
+                "item": {
+                  "kind": "string"
+                }
+              },
+              "pubDate": {
+                "kind": "number",
+                "volatile": "unix-timestamp"
+              },
+              "salaryPeriod": {
+                "kind": "string"
+              },
+              "seniority": {
+                "kind": "array",
+                "item": {
+                  "kind": "string"
+                }
+              },
+              "timezoneRestrictions": {
+                "kind": "array",
+                "item": {
+                  "kind": "number"
+                }
+              },
+              "title": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "limit": {
+          "kind": "number"
+        },
+        "nextCursor": {
+          "kind": "string"
+        },
+        "offset": {
+          "kind": "number"
+        },
+        "totalCount": {
+          "kind": "number"
+        },
+        "updatedAt": {
+          "kind": "number",
+          "volatile": "unix-timestamp"
+        }
+      }
+    }
+  }
+}

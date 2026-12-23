@@ -45,6 +45,8 @@ export function outreachTransport(origin: string) {
     for (const [field, value] of Object.entries(request.headers)) {
       const key = field.toLowerCase();
       if (key === "accept" || key === "content-type") headers[key] = value;
+      else if (key === "user-agent" && prefix === "/discord" &&
+        value === "DiscordBot (https://github.com/eliza-research/autogtm, 0.1.0)") headers[key] = value;
       else if (key === "authorization") headers[key] = auth.has(value) ? value : "invalid";
       else if (key === "x-luma-api-key") headers[key] = value === keys.luma ? value : "invalid";
       else throw new Error("Unexpected outreach fixture header");

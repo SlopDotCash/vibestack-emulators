@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-23T09:54:21.641Z",
+  "request": {
+    "method": "GET",
+    "url": "https://weworkremotely.com/categories/remote-design-jobs.rss",
+    "headers": {}
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/rss+xml",
+    "headers": {}
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/rss+xml",
+    "body": {
+      "kind": "string"
+    }
+  },
+  "elements": {
+    "channel": [
+      "description",
+      "language",
+      "link",
+      "title",
+      "ttl"
+    ],
+    "item": [
+      "category",
+      "country",
+      "description",
+      "expires_at",
+      "guid",
+      "link",
+      "pubDate",
+      "region",
+      "skills",
+      "state",
+      "title",
+      "type"
+    ],
+    "optionalMedia": true
+  }
+}

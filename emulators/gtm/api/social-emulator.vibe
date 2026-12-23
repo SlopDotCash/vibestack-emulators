@@ -1,10 +1,11 @@
+import { graphDenied, youtubeDenied } from "./anonymous.vibe";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { ApiError, decode, fingerprint, sha256 } from "./shared.vibe";
 import { Schema as S } from "effect";
 import { callSync, decodeBase64, digest as hashed, httpServer, jsonText, randomText, repeatText } from "./shared.host.ts";
 import { listen, sha256Stream, shut } from "./social-emulator.host.ts";
 import { concat, latin1 } from "./social-bytes.vibe";
-import { socialExamples } from "./social-fixtures.vibe";
+import { publicSocialRead, socialExamples } from "./social-fixtures.vibe";
 import { nextSocialId, SocialRefused, socialSnapshot, socialState, type State as StoredState } from "./social-snapshot.vibe";
 import type { SocialChannel } from "./social-fixtures.vibe";
 import { xApi, xNotFound, xTooMany, xUnauthorized, type RetainXText, type XHooks } from "./x-api.vibe";
@@ -75,9 +76,13 @@ function json(res: ServerResponse, data: object, code = 200, headers: Record<str
 }
 
 function unauthorized(res: ServerResponse, path: string) {
+  if (path === "/api/v1/accounts/verify_credentials") return json(res, { error: "The access token is invalid" }, 401);
+  if (path === "/xrpc/com.atproto.server.getSession" || path === "/xrpc/app.bsky.feed.getPosts") {
+    return json(res, { error: "AuthMissing", message: "Authentication Required" }, 401);
+  }
   if (path.startsWith("/2/")) return json(res, xUnauthorized, 401);
   if (/^\/v\d{1,2}\.\d{1,2}\//.test(path)) return json(res, graphError("Invalid OAuth access token - Cannot parse access token", "OAuthException", 190).body, 401);
-  if (path.startsWith("/v2/")) return json(res, { error: { code: "access_token_invalid",
+  if (path.startsWith("/v2/")) return json(res, { data: {}, error: { code: "access_token_invalid",
     message: "The access token is invalid or not found in the request.", log_id: "local" } }, 401);
   if (/^\/(?:upload\/)?youtube\//.test(path)) return json(res, { error: { code: 401, status: "UNAUTHENTICATED",
     message: "Request is missing required authentication credential. Expected OAuth 2 access token, login cookie or other valid authentication credential.",
@@ -735,6 +740,13 @@ effect function handle(state: State, origin: string, req: IncomingMessage, res: 
   if (raw.origin !== origin) throw new BadRequest();
   if (req.method === "GET" && raw.pathname === "/health") return json(res, { service: "social" });
   const bytes = try tryPromise(() => read(req));
+  if (req.method === "GET" && !bytes.length && req.headers.authorization === undefined) {
+    if (raw.pathname === "/youtube/v3/channels") return json(res, youtubeDenied, 403);
+    if (raw.pathname === "/v27.0/me" && !raw.searchParams.has("access_token")) return json(res, graphDenied, 400, { "www-authenticate": 'OAuth "Facebook Platform" "invalid_token"' });
+    if (raw.pathname === "/2/users/me") return json(res, xUnauthorized, 401, { "content-type": "application/problem+json" });
+    const fixture = publicSocialRead(path);
+    if (fixture) return json(res, fixture);
+  }
   if (req.method === "PUT") return try putVideo(state, raw, bytes, req, res);
   const params = /^\/v\d{1,2}\.\d{1,2}\//.test(raw.pathname) ? (graphParams(req, raw, bytes) catch () => undefined) : undefined;
   const channel = Object.values(socialExamples).find(item => req.headers.authorization === "Bearer rehearsal-" + item.channel)?.channel ??
@@ -768,10 +780,13 @@ effect function handle(state: State, origin: string, req: IncomingMessage, res: 
       return json(res,try state.xVideos.status(id));
     }
     const tweet = /^\/2\/tweets\/(\d+)$/.exec(url.pathname)?.[1];
-    if (channel === "x" && tweet && state.xVideos.has(tweet) && url.searchParams.get("tweet.fields") === videoLookup &&
-      url.searchParams.get("expansions") === "attachments.media_keys" &&
+    const modern = url.searchParams.has("post.fields");
+    const fields = modern ? "attachments,created_at,entities,public_metrics" : videoLookup;
+    const expansion = modern ? "attachments.media_keys,author_id" : "attachments.media_keys";
+    if (channel === "x" && tweet && state.xVideos.has(tweet) && url.searchParams.get(modern ? "post.fields" : "tweet.fields") === fields &&
+      url.searchParams.get("expansions") === expansion &&
       url.searchParams.get("media.fields") === "media_key,type,public_metrics" && url.searchParams.size === 3) {
-      return json(res,try state.xVideos.lookup(tweet));
+      return json(res,try state.xVideos.lookup(tweet,modern));
     }
     if (channel === "x" && try x()) return;
     if (channel === "instagram" && versioned + url.search === "/v27.0/me?fields=instagram_business_account") {

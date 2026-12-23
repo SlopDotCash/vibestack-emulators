@@ -2,14 +2,65 @@
   "name": "Example Works",
   "description": "A placeholder employer for local reads.",
   "jobs": [
-    { "title": "Brand Designer", "shortcode": "A1B2C3D4E5", "code": "BD-7", "employment_type": "Full-time", "telecommuting": true,
-      "department": "Design", "url": "https://apply.workable.com/j/A1B2C3D4E5", "shortlink": "https://apply.workable.com/j/A1B2C3D4E5",
-      "application_url": "https://apply.workable.com/j/A1B2C3D4E5/apply", "published_on": "2026-12-02", "created_at": "2026-12-01",
-      "country": "United States", "city": "Remote", "state": "",
-      "description": "<p>Shape the brand. Salary: $95,000 - $120,000 per year.</p>" },
-    { "title": "Production Artist", "shortcode": "F6G7H8J9K0", "employment_type": "Contract", "telecommuting": false,
-      "url": "https://apply.workable.com/j/F6G7H8J9K0", "application_url": "https://apply.workable.com/j/F6G7H8J9K0/apply",
-      "published_on": "2026-12-03", "country": "United States", "city": "Portland", "state": "Oregon",
-      "description": "<p>Retouch and prepare files. $45 - $60 an hour.</p>" }
+    {
+      "title": "Brand Designer",
+      "shortcode": "A1B2C3D4E5",
+      "code": "BD-7",
+      "employment_type": "Full-time",
+      "telecommuting": true,
+      "department": "Design",
+      "url": "https://apply.workable.com/j/A1B2C3D4E5",
+      "shortlink": "https://apply.workable.com/j/A1B2C3D4E5",
+      "application_url": "https://apply.workable.com/j/A1B2C3D4E5/apply",
+      "published_on": "2026-12-02",
+      "created_at": "2026-12-01",
+      "country": "United States",
+      "city": "Remote",
+      "state": "",
+      "description": "<p>Shape the brand. Salary: $95,000 - $120,000 per year.</p>",
+      "education": "Bachelor",
+      "experience": "Mid-level",
+      "function": "Design",
+      "industry": "Design",
+      "locations": [
+        {
+          "country": "United States",
+          "countryCode": "US",
+          "city": "Remote",
+          "region": "",
+          "hidden": false
+        }
+      ]
+    },
+    {
+      "title": "Production Artist",
+      "shortcode": "F6G7H8J9K0",
+      "employment_type": "Contract",
+      "telecommuting": false,
+      "url": "https://apply.workable.com/j/F6G7H8J9K0",
+      "application_url": "https://apply.workable.com/j/F6G7H8J9K0/apply",
+      "published_on": "2026-12-03",
+      "country": "United States",
+      "city": "Portland",
+      "state": "Oregon",
+      "description": "<p>Retouch and prepare files. $45 - $60 an hour.</p>",
+      "education": null,
+      "experience": "Mid-level",
+      "function": "Design",
+      "industry": "Design",
+      "locations": [
+        {
+          "country": "United States",
+          "countryCode": "US",
+          "city": "Portland",
+          "region": "Oregon",
+          "hidden": false
+        }
+      ],
+      "code": "PA-8",
+      "shortlink": "https://apply.workable.com/j/F6G7H8J9K0",
+      "department": "Art",
+      "created_at": "2026-12-02"
+    }
   ]
 }

@@ -1,0 +1,193 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-23T09:54:21.167Z",
+  "request": {
+    "method": "GET",
+    "url": "https://api.smartrecruiters.com/v1/companies/SmartRecruiters/postings?limit=100&offset=0",
+    "headers": {}
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "headers": {}
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "content": {
+          "kind": "array",
+          "item": {
+            "kind": "object",
+            "fields": {
+              "company": {
+                "kind": "object",
+                "fields": {
+                  "identifier": {
+                    "kind": "string"
+                  },
+                  "name": {
+                    "kind": "string"
+                  }
+                }
+              },
+              "customField": {
+                "kind": "array",
+                "item": {
+                  "kind": "object",
+                  "fields": {
+                    "fieldId": {
+                      "kind": "string"
+                    },
+                    "fieldLabel": {
+                      "kind": "string"
+                    },
+                    "valueId": {
+                      "kind": "string"
+                    },
+                    "valueLabel": {
+                      "kind": "string"
+                    }
+                  }
+                }
+              },
+              "defaultJobAd": {
+                "kind": "boolean"
+              },
+              "department": {
+                "kind": "object",
+                "fields": {
+                  "id": {
+                    "kind": "string"
+                  },
+                  "label": {
+                    "kind": "string"
+                  }
+                }
+              },
+              "experienceLevel": {
+                "kind": "object",
+                "fields": {
+                  "id": {
+                    "kind": "string"
+                  },
+                  "label": {
+                    "kind": "string"
+                  }
+                }
+              },
+              "function": {
+                "kind": "object",
+                "fields": {
+                  "id": {
+                    "kind": "string"
+                  },
+                  "label": {
+                    "kind": "string"
+                  }
+                }
+              },
+              "id": {
+                "kind": "string"
+              },
+              "industry": {
+                "kind": "object",
+                "fields": {
+                  "id": {
+                    "kind": "string"
+                  },
+                  "label": {
+                    "kind": "string"
+                  }
+                }
+              },
+              "jobAdId": {
+                "kind": "string",
+                "volatile": "uuid"
+              },
+              "language": {
+                "kind": "object",
+                "fields": {
+                  "code": {
+                    "kind": "string"
+                  },
+                  "label": {
+                    "kind": "string"
+                  },
+                  "labelNative": {
+                    "kind": "string"
+                  }
+                }
+              },
+              "location": {
+                "kind": "object",
+                "fields": {
+                  "city": {
+                    "kind": "string"
+                  },
+                  "country": {
+                    "kind": "string"
+                  },
+                  "fullLocation": {
+                    "kind": "string"
+                  },
+                  "hybrid": {
+                    "kind": "boolean"
+                  },
+                  "region": {
+                    "kind": "string"
+                  },
+                  "remote": {
+                    "kind": "boolean"
+                  }
+                }
+              },
+              "name": {
+                "kind": "string"
+              },
+              "ref": {
+                "kind": "string"
+              },
+              "refNumber": {
+                "kind": "string"
+              },
+              "releasedDate": {
+                "kind": "string",
+                "volatile": "iso-date"
+              },
+              "typeOfEmployment": {
+                "kind": "object",
+                "fields": {
+                  "id": {
+                    "kind": "string"
+                  },
+                  "label": {
+                    "kind": "string"
+                  }
+                }
+              },
+              "uuid": {
+                "kind": "string",
+                "volatile": "uuid"
+              },
+              "visibility": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "limit": {
+          "kind": "number"
+        },
+        "offset": {
+          "kind": "number"
+        },
+        "totalFound": {
+          "kind": "number"
+        }
+      }
+    }
+  }
+}

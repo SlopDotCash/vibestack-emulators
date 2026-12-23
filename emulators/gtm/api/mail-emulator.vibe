@@ -26,6 +26,7 @@ export type MailEmulator = {
   seedSentDraft: (draftId: string, id: string) => void;
   seedReply: (sentId: string, id: string, text: string) => void;
   readbackFault?: 401 | 403;
+  profileFault?: "quota" | "domain";
   fault?: "refused" | "auth" | "redirect" | "lost" | "malformed" | "rewrite" | "changed" | "stripped" | "duplicate";
 };
 
@@ -168,6 +169,18 @@ function readProfile(state: MailEmulator, sender: string, clock: MailClock, quer
   return reply(Object.fromEntries(Object.entries(profile).filter(([key]) => fields.includes(key))));
 }
 
+function unauthenticated(path: string) {
+  const method = path === base + "profile" ? "GetProfile" : path.startsWith(base + "threads/") ? "GetThread" :
+    path.startsWith(base + "messages/") ? "GetMessage" : undefined;
+  if (!method) return reply({}, 401);
+  return reply({ error: {
+    code: 401, status: "UNAUTHENTICATED", message: "This request requires authentication.",
+    errors: [{ domain: "global", reason: "required", location: "Authorization", locationType: "header", message: "Login Required." }],
+    details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "CREDENTIALS_MISSING", domain: "googleapis.com",
+      metadata: { service: "gmail.googleapis.com", method: "caribou.api.proto.MailboxService." + method } }],
+  } }, 401);
+}
+
 effect function handle(state: MailEmulator, sender: string, clock: MailClock, req: IncomingMessage) {
   if (req.headersDistinct.host?.length !== 1 || "http://" + req.headers.host !== state.origin ||
     "origin" in req.headers || req.headers.cookie || req.headers["transfer-encoding"] || !req.url?.startsWith("/")) {
@@ -180,6 +193,7 @@ effect function handle(state: MailEmulator, sender: string, clock: MailClock, re
   const { pathname, searchParams } = url;
   const send = req.method === "POST" && req.url === base + "messages/send";
   if (send && req.headers.authorization === "Bearer rehearsal-gmail") return reply({}, 404);
+  if (req.method === "GET" && req.headers.authorization === undefined) return unauthenticated(pathname);
   const authorization = send ? "Bearer rehearsal-gmail-send" : "Bearer rehearsal-gmail";
   if (req.headersDistinct.authorization?.length !== 1 || req.headers.authorization !== authorization) return reply({}, 401);
   if (state.calls.length >= 1024) state.calls.shift();
@@ -187,7 +201,14 @@ effect function handle(state: MailEmulator, sender: string, clock: MailClock, re
   if (req.method === "POST" && req.url === base + "drafts") return try createDraft(state, clock, req);
   if (send) return try submitMessage(state, sender, req);
   if (req.method !== "GET") return reply({}, 404);
-  if (pathname === base + "profile") return readProfile(state, sender, clock, searchParams);
+  if (pathname === base + "profile") {
+    if (!state.profileFault) return readProfile(state, sender, clock, searchParams);
+    const quota = state.profileFault === "quota";
+    delete state.profileFault;
+    const reason = quota ? "userRateLimitExceeded" : "domainPolicy";
+    const message = quota ? "User rate limit exceeded" : "Disabled by the domain administrator";
+    return reply({ error: { code: 403, message, errors: [{ domain: quota ? "usageLimits" : "global", reason, message }] } }, 403);
+  }
   const id = pathname.split("/").at(-1);
   const format = searchParams.get("format");
   if (id && pathname === base + "threads/" + id && format === "metadata") {

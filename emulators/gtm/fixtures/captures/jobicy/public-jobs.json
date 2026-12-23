@@ -1,0 +1,179 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-23T09:55:05.402Z",
+  "request": {
+    "method": "GET",
+    "url": "https://jobicy.com/api/jobs?count=50",
+    "headers": {}
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "headers": {}
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "apiVersion": {
+          "kind": "string"
+        },
+        "appliedFilters": {
+          "kind": "object",
+          "fields": {
+            "count": {
+              "kind": "number"
+            }
+          }
+        },
+        "documentationUrl": {
+          "kind": "string"
+        },
+        "friendlyNotice": {
+          "kind": "string"
+        },
+        "hasMore": {
+          "kind": "boolean"
+        },
+        "jobCount": {
+          "kind": "number"
+        },
+        "jobs": {
+          "kind": "array",
+          "item": {
+            "kind": "object",
+            "fields": {
+              "companyLogo": {
+                "kind": "string"
+              },
+              "companyName": {
+                "kind": "string"
+              },
+              "companySlug": {
+                "kind": "string"
+              },
+              "expiryDate": {
+                "kind": "string",
+                "volatile": "iso-date"
+              },
+              "id": {
+                "kind": "number"
+              },
+              "jobDescription": {
+                "kind": "string"
+              },
+              "jobExcerpt": {
+                "kind": "string"
+              },
+              "jobGeo": {
+                "kind": "string"
+              },
+              "jobIndustry": {
+                "kind": "array",
+                "item": {
+                  "kind": "string"
+                }
+              },
+              "jobLevel": {
+                "kind": "string"
+              },
+              "jobLevelSlugs": {
+                "kind": "array",
+                "item": {
+                  "kind": "string"
+                }
+              },
+              "jobSlug": {
+                "kind": "string"
+              },
+              "jobTitle": {
+                "kind": "string"
+              },
+              "jobType": {
+                "kind": "array",
+                "item": {
+                  "kind": "string"
+                }
+              },
+              "jobTypeSlugs": {
+                "kind": "array",
+                "item": {
+                  "kind": "string"
+                }
+              },
+              "pubDate": {
+                "kind": "string",
+                "volatile": "iso-date"
+              },
+              "salaryCurrency": {
+                "kind": "union",
+                "variants": [
+                  {
+                    "kind": "string"
+                  },
+                  {
+                    "kind": "null"
+                  }
+                ]
+              },
+              "salaryMax": {
+                "kind": "union",
+                "variants": [
+                  {
+                    "kind": "number"
+                  },
+                  {
+                    "kind": "null"
+                  }
+                ]
+              },
+              "salaryMin": {
+                "kind": "union",
+                "variants": [
+                  {
+                    "kind": "number"
+                  },
+                  {
+                    "kind": "null"
+                  }
+                ]
+              },
+              "salaryPeriod": {
+                "kind": "union",
+                "variants": [
+                  {
+                    "kind": "string"
+                  },
+                  {
+                    "kind": "null"
+                  }
+                ]
+              },
+              "url": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "lastUpdate": {
+          "kind": "string",
+          "volatile": "iso-date"
+        },
+        "nextCursor": {
+          "kind": "string"
+        },
+        "statusCode": {
+          "kind": "number"
+        },
+        "success": {
+          "kind": "boolean"
+        },
+        "unifiedEndpoint": {
+          "kind": "string"
+        }
+      }
+    }
+  }
+}

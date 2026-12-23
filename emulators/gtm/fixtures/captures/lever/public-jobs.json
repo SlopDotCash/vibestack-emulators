@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "capturedAt": "2026-12-14T12:37:08.512Z",
+  "capturedAt": "2026-12-23T10:01:51.187Z",
   "request": {
     "method": "GET",
     "url": "https://api.lever.co/v0/postings/palantir?mode=json&skip=0&limit=2",

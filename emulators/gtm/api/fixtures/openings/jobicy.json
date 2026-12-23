@@ -1,13 +1,69 @@
 {
-  "apiVersion": "2",
-  "jobCount": 2,
+  "apiVersion": "2.4.1",
   "jobs": [
-    { "id": 3001, "url": "https://jobicy.com/jobs/3001-graphic-designer", "jobTitle": "Graphic Designer", "companyName": "Example Jobs Co",
-      "jobIndustry": ["Design"], "jobType": ["full-time"], "jobGeo": "USA", "jobLevel": "Any", "jobExcerpt": "Graphic work.",
-      "jobDescription": "<p>Graphic work for a placeholder.</p>", "pubDate": "2026-12-09 10:00:00",
-      "annualSalaryMin": 70000, "annualSalaryMax": 85000, "salaryCurrency": "USD" },
-    { "id": 3002, "url": "https://jobicy.com/jobs/3002-web-designer", "jobTitle": "Web Designer", "companyName": "Sample Web",
-      "jobIndustry": ["Design"], "jobType": ["contract"], "jobGeo": "Anywhere", "jobLevel": "Midweight", "jobExcerpt": "Web.",
-      "jobDescription": "<p>Web pages.</p>", "pubDate": "2026-12-08 10:00:00" }
-  ]
+    {
+      "id": 3001,
+      "url": "https://jobicy.com/jobs/3001-graphic-designer",
+      "jobTitle": "Graphic Designer",
+      "companyName": "Example Jobs Co",
+      "jobIndustry": [
+        "Design"
+      ],
+      "jobType": [
+        "full-time"
+      ],
+      "jobGeo": "USA",
+      "jobLevel": "Any",
+      "jobExcerpt": "Graphic work.",
+      "jobDescription": "<p>Graphic work for a placeholder.</p>",
+      "pubDate": "2026-12-09T10:00:00+00:00",
+      "salaryCurrency": "USD",
+      "companySlug": "example-jobs-co",
+      "companyLogo": "https://logos.example/example-jobs-co.png",
+      "jobSlug": "graphic-designer",
+      "jobTypeSlugs": [
+        "full-time"
+      ],
+      "jobLevelSlugs": [
+        "any"
+      ],
+      "expiryDate": "2099-01-09T10:00:00+00:00",
+      "salaryMin": 70000,
+      "salaryMax": 85000,
+      "salaryPeriod": "yearly"
+    },
+    {
+      "id": 3002,
+      "url": "https://jobicy.com/jobs/3002-web-designer",
+      "jobTitle": "Web Designer",
+      "companyName": "Sample Web",
+      "jobIndustry": [
+        "Design"
+      ],
+      "jobType": [
+        "contract"
+      ],
+      "jobGeo": "Anywhere",
+      "jobLevel": "Midweight",
+      "jobExcerpt": "Web.",
+      "jobDescription": "<p>Web pages.</p>",
+      "pubDate": "2026-12-08T10:00:00+00:00",
+      "companySlug": "sample-web",
+      "companyLogo": "https://logos.example/sample-web.png",
+      "jobSlug": "web-designer",
+      "jobTypeSlugs": [
+        "contract"
+      ],
+      "jobLevelSlugs": [
+        "midweight"
+      ],
+      "expiryDate": "2099-01-09T10:00:00+00:00"
+    }
+  ],
+  "documentationUrl": "https://jobicy.com/jobs-rss-feed",
+  "unifiedEndpoint": "https://jobicy.com/api/jobs",
+  "friendlyNotice": "Local fixture. Use the Jobicy listing URL.",
+  "lastUpdate": "2026-12-09T10:00:00+00:00",
+  "statusCode": 200,
+  "success": true
 }

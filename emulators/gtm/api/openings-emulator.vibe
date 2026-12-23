@@ -2,7 +2,7 @@
 import type { ServerResponse } from "node:http";
 import { type ParsedRequest, sendBytes, sendHtml, sendJson } from "vibestack/emulate";
 import { openingFeed, openingRss } from "./outreach.host.ts";
-import { requireThat } from "./shared.vibe";
+import { fingerprint, requireThat } from "./shared.vibe";
 
 const field = (value: unknown, key: string): unknown =>
   value && typeof value === "object" ? Object.entries(value).find(([k]) => k === key)?.[1] : undefined;
@@ -10,6 +10,47 @@ const list = (value: unknown, key: string): unknown[] => {
   const found = field(value, key);
   return Array.isArray(found) ? found : [];
 };
+const properties = (value: unknown, except: string) =>
+  value && typeof value === "object" ? Object.fromEntries(Object.entries(value).filter(([key]) => key !== except)) : {};
+const invalid = (res: ServerResponse) => sendJson(res, 400, { success: false, error: "Invalid feed query or cursor" });
+const single = (query: URLSearchParams, keys: readonly string[]) =>
+  [...query.keys()].every(key => keys.includes(key) && query.getAll(key).length === 1);
+
+function jobicy(res: ServerResponse, query: URLSearchParams, legacy: boolean) {
+  const count = Number(query.get("count") ?? "50");
+  const tag = query.get("tag");
+  if (!single(query, ["count", "cursor", "tag"]) || !Number.isSafeInteger(count) || count < 1 || count > 100 ||
+    (tag !== null && !/^[\w-]{1,200}$/.test(tag))) return invalid(res);
+  const token = "fixture-jobicy-" + fingerprint([legacy, tag, count]).slice(0, 16);
+  const cursor = query.get("cursor");
+  if (cursor !== null && cursor !== token) return invalid(res);
+  const feed = openingFeed("jobicy.json");
+  const rows = list(feed, "jobs");
+  const jobs = cursor ? rows.slice(1) : rows.slice(0, 1);
+  const hasMore = cursor === null && rows.length > jobs.length;
+  return sendJson(res, 200, {
+    ...properties(feed, "jobs"), ...(legacy ? { migrationNotice: "Use /api/jobs" } : {}),
+    appliedFilters: { count, ...(tag ? { tag } : {}), ...(cursor ? { cursor } : {}) },
+    jobs, jobCount: jobs.length, hasMore, nextCursor: hasMore ? token : null,
+  });
+}
+
+function himalayas(res: ServerResponse, query: URLSearchParams) {
+  const limit = Number(query.get("limit") ?? "20");
+  const cursor = query.get("cursor");
+  const start = Number(query.get("offset") ?? "0");
+  if (!single(query, ["limit", "cursor", "offset"]) || !Number.isSafeInteger(limit) || limit < 1 || limit > 20 ||
+    !Number.isSafeInteger(start) || start < 0 || start > 10000 || (cursor !== null && query.has("offset"))) return invalid(res);
+  const rows = list(openingFeed("himalayas.json"), "jobs");
+  const offset = cursor === null ? start : rows.findIndex((_, i) => i > 0 && cursor === "fixture-himalayas-" + i);
+  if (offset < 0) return invalid(res);
+  const jobs = rows.slice(offset, offset + Math.min(limit, 2));
+  const next = offset + jobs.length;
+  return sendJson(res, 200, {
+    comments: "Use nextCursor to continue.", updatedAt: 1797200000, offset: start, limit, totalCount: rows.length, jobs,
+    ...(next < rows.length ? { nextCursor: "fixture-himalayas-" + next } : {}),
+  });
+}
 const page = (rows: unknown[], query: URLSearchParams, size: number) => {
   const offset = Math.max(0, Number(query.get("offset") ?? 0) || 0);
   const limit = Math.min(size, Math.max(1, Number(query.get("limit") ?? size) || size));
@@ -51,19 +92,20 @@ export function openingRoutes(req: ParsedRequest, res: ServerResponse, retired: 
     return sendJson(res, 200, { offset, limit, totalFound, content: slice });
   }
   const account = /^\/workable\/api\/v1\/widget\/accounts\/([\w-]+)$/.exec(path);
-  if (account) return sendJson(res, 200, openingFeed("workable.json"));
+  if (account) {
+    const feed = openingFeed("workable.json");
+    if (!single(query, ["details"]) || !["true", "false"].includes(query.get("details") ?? "false")) return invalid(res);
+    if (query.get("details") === "true") return sendJson(res, 200, feed);
+    return sendJson(res, 200, { ...properties(feed, "jobs"), jobs: list(feed, "jobs").map(row => properties(row, "description")) });
+  }
   if (path === "/remoteok/api") return sendJson(res, 200, openingFeed("remoteok.json"));
   if (path === "/remotive/api/remote-jobs") {
     const feed = openingFeed("remotive.json");
     const jobs = list(feed, "jobs").filter(row => !retired.includes(Number(field(row, "id"))));
-    return sendJson(res, 200, { "0-legal-notice": field(feed, "0-legal-notice"), "job-count": jobs.length, jobs });
+    return sendJson(res, 200, { ...properties(feed, "jobs"), "job-count": jobs.length, "total-job-count": jobs.length, jobs });
   }
-  if (path === "/jobicy/api/v2/remote-jobs") return sendJson(res, 200, openingFeed("jobicy.json"));
-  if (path === "/himalayas/jobs/api") {
-    const rows = list(openingFeed("himalayas.json"), "jobs");
-    const { offset, limit, rows: slice } = page(rows, query, 2);
-    return sendJson(res, 200, { offset, limit, totalCount: rows.length, jobs: slice });
-  }
+  if (path === "/jobicy/api/jobs" || path === "/jobicy/api/v2/remote-jobs") return jobicy(res, query, path.includes("/v2/"));
+  if (path === "/himalayas/jobs/api") return himalayas(res, query);
   const category = /^\/weworkremotely\/categories\/([\w-]+)\.rss$/.exec(path);
   if (category) {
     const feed = category[1] === "remote-product-jobs" ? "weworkremotely-product.rss" : "weworkremotely.rss";

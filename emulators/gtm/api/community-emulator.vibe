@@ -1,3 +1,4 @@
+import { graphDenied, youtubeDenied } from "./anonymous.vibe";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Schema as S } from "effect";
 import { decode, parseJson, readBody, requireThat } from "./shared.vibe";
@@ -342,6 +343,10 @@ effect function handle(state: State, origin: string, req: IncomingMessage) {
   const url = try Effect.try(() => new URL(target, origin));
   try requireRequest(url.origin === origin && req.url === url.pathname + url.search && !req.headers["transfer-encoding"] && !req.headers.cookie);
   if (req.method === "GET" && req.url === "/health") return answer({ service: "community" });
+  if (req.method === "GET" && req.headers.authorization === undefined) {
+    if (url.pathname === "/youtube/v3/commentThreads" || url.pathname === "/youtube/v3/channels") return answer(youtubeDenied, 403);
+    if (url.pathname === "/v27.0/me" && !url.searchParams.has("access_token")) return answer(graphDenied, 400);
+  }
   const channel = req.headers.authorization === "Bearer rehearsal-youtube" ? "youtube"
     : req.headers.authorization === "Bearer rehearsal-instagram" ? "instagram" : undefined;
   if (!channel || req.headersDistinct.authorization?.length !== 1) return answer({}, 401);

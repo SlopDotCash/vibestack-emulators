@@ -254,15 +254,30 @@ function lookup(state: EmulatorState, request_id_str: string, detail: MatchDetai
 // spec/index.md, "Story: Enter a simulation"
 effect function route(req: ApolloRequest, localPort: number | undefined, ctx: Context): Reply!! {
   if (req.method === "GET" && req.pathname === "/health") return reply(200, { service: "apollo" });
+  const health = req.pathname === "/api/v1/auth/health";
+  const account = req.pathname === "/api/v1/users/api_profile";
   const routes = [companyPath, searchPath, legacySearchPath, matchPath, bulkMatchPath, enrichPath];
-  if (!routes.includes(req.pathname)) return reply(404, { error: "Unknown route" });
-  if (req.method !== (req.pathname === enrichPath ? "GET" : "POST")) return reply(405, { error: "Method not allowed" });
+  if (!health && !account && !routes.includes(req.pathname)) return reply(404, { error: "Unknown route" });
+  const read = health || account || req.pathname === enrichPath;
+  if (req.method !== (read ? "GET" : "POST")) return reply(405, { error: "Method not allowed" });
   if ("origin" in req.headers || "cookie" in req.headers || "transfer-encoding" in req.headers ||
     "http://" + req.headers.host !== "http://127.0.0.1:" + String(localPort)) {
     return reply(400, { error: "Invalid test request" });
   }
   const key = req.headers["x-api-key"];
   if ("authorization" in req.headers) return reply(401, authFailure("ACCESS_TOKEN_INVALID", "This access token is not valid."));
+  if (health || account) {
+    if (req.url.search || req.rawBytes.length) return reply(400, { error: "Invalid test request" });
+    if (key !== undefined && key !== apolloApiKey) return reply(401, authFailure("API_KEY_INVALID", "This API key is not valid."));
+    if (health) return reply(200, { healthy: true, is_logged_in: key === apolloApiKey });
+    if (key === undefined) return reply(422, {
+      error: "Api key required", ...authFailure("API_KEY_REQUIRED", "An API key is required for this endpoint."),
+      deprecation: { fields: ["error"], sunset: "2027-02-16T00:00:00Z", replacement: "error_details",
+        changelog: "https://docs.apollo.io/changelog/api-errors-now-include-structured-details" },
+    });
+    return reply(200, { id: "000000000000000000000005", team_id: "000000000000000000000006",
+      first_name: "Test", last_name: "Operator", title: "Researcher", email: "studio@field-notes.example" });
+  }
   if (key === undefined) return reply(401, authFailure("CREDENTIALS_MISSING", "This request carried no credential to authenticate."));
   if (key !== apolloApiKey) return reply(401, authFailure("API_KEY_INVALID", "This API key is not valid."));
   if (req.pathname === companyPath && req.rawBytes.length) return reply(422, { error: "Use company query parameters" });

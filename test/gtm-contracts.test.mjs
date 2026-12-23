@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import { researchTransport } from "../emulators/gtm/fixtures/research.vibe";
 import { gtmServiceNames, startGtmService } from "../emulators/gtm/service.vibe";
 import { boardParity, replayBoard, validateBoardReplay } from "../qa/board-parity.mjs";
+import { anonymousReads } from "../qa/anonymous-reads.mjs";
 import { checkContract, providerProbes } from "../qa/gtm-contracts.mjs";
 
 // spec/index.md, "Story: Find and select"
@@ -73,3 +74,11 @@ test("research responses complete only after the entire body arrives", async () 
   }
   expect(interrupted.complete).toBe(false);
 });
+
+// spec/index.md, "Story: Enter a simulation / Only this machine reaches a site, by a loopback name or a hostname the catalog lists"
+test("replays anonymous refusals and a signed-out health check without accepting custom targets", async () => {
+  await expect(anonymousReads(["--observe-public", "https://unauthorized.example"])).rejects.toThrow("Usage:");
+  const rows = await anonymousReads();
+  expect(rows.filter(row => row.evidence === "health-only")).toMatchObject([{ service: "apollo", status: 200 }]);
+  expect(rows.filter(row => row.match && row.evidence === "access-refusal")).toHaveLength(22);
+}, 30000);
