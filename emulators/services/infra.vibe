@@ -1,6 +1,7 @@
 import type { ServerResponse } from "node:http";
 import { asRecord, type ParsedRequest } from "vibestack/emulate";
 import { base64url, fromBase64url, hmacHex, safeEqualText, sha256, signingKey, type Jwt } from "./infra.host.ts";
+import { jsonText, uriText } from "../text.host.ts";
 
 export { hmacSha256, safeEqual, seededP256, servePriorKnowledgeHttp2, sha256, verifyJwt, type Jwt } from "./infra.host.ts";
 
@@ -21,7 +22,7 @@ export const isLoopbackUrl = (value: unknown) => {
 };
 
 export function encodeJwt(header: Record<string, unknown>, claims: Record<string, unknown>, sign: (input: string) => Buffer): string {
-  const input = [header, claims].map((part) => base64url(JSON.stringify(part))).join(".");
+  const input = [header, claims].map((part) => base64url(jsonText(part))).join(".");
   return input + "." + base64url(sign(input));
 }
 
@@ -36,7 +37,7 @@ export function decodeJwt(token: string | undefined): Jwt | undefined {
   }
 }
 
-const awsEncode = (value: string) => encodeURIComponent(value).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+const awsEncode = (value: string) => uriText(value).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
 
 export type SigV4Input = {
   readonly method: string;

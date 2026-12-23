@@ -4,6 +4,7 @@ import { createFixtureServer } from "../data/fixture-server.vibe";
 import { isMarker } from "../data/markers.vibe";
 import { asNumber, asRecord, asString, fileBytes, fromBase64, imageSize, isFile, sha256Uint64, sha512Base64Url, toBase64, utf8Length } from "./telegram.host.ts";
 import { deliverLoopback, fixtureTime, type FixtureClock, handleClockControl, isLoopbackAuthority, isLoopbackUrl, parseJson, readMultipart, redactRequestPaths, Refusal } from "./shared.vibe";
+import { jsonText } from "../text.host.ts";
 
 type Json = Record<string, unknown>;
 interface TUser { id: number; is_bot: boolean; first_name: string; last_name?: string; username?: string; language_code?: string }
@@ -343,7 +344,7 @@ export async function createTelegramEmulator(options: EmulatorOptions = {}): Pro
       if (text.length > 4096) throw bad("message is too long");
       const markup = try inlineKeyboard(c.params.reply_markup);
       const next = { text, entities: entities.length ? entities : undefined, reply_markup: markup };
-      if (text === msg.text && JSON.stringify(next.entities) === JSON.stringify(msg.entities) && JSON.stringify(markup) === JSON.stringify(msg.reply_markup)) {
+      if (text === msg.text && jsonText(next.entities) === jsonText(msg.entities) && jsonText(markup) === jsonText(msg.reply_markup)) {
         throw bad("message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message");
       }
       Object.assign(msg, next, { edit_date: seconds(c) });

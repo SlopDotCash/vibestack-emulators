@@ -3,6 +3,7 @@ import { seed } from "./fixtures.vibe"
 import { jsonResponse, strField, respond, decodeSegment } from "./http.vibe"
 import { createVenuesTwinState, type TwinVenueRecord } from "./venue-data.vibe"
 import { distanceMeters, googleSearchCircle, invalidGoogleCircle, invalidYelpCoordinates, unknownYelpVenue, yelpSearchParams, yelpVenueQuery } from "./venue-search.vibe"
+import { fixedText, jsonText } from "../../text.host.ts"
 
 const vs = createVenuesTwinState()
 
@@ -136,7 +137,7 @@ function formatYelpBusiness(
       state: meta.state,
       display_address: v.formattedAddress.split(",").map((s) => s.trim()),
     },
-    ...(opts.distanceMeters !== undefined ? { distance: Number(opts.distanceMeters.toFixed(2)) } : {}),
+    ...(opts.distanceMeters !== undefined ? { distance: Number(fixedText(opts.distanceMeters, 2)) } : {}),
     ...(opts.includeHours
       ? {
           hours: [
@@ -164,7 +165,7 @@ function mcpResponse(
   const accept = (req.accept ?? "").toLowerCase();
   const wantsSseOnly = accept.includes("text/event-stream") && !accept.includes("application/json");
   if (wantsSseOnly) {
-    const body = `event: message\ndata: ${JSON.stringify(rpcPayload)}\n\n`;
+    const body = `event: message\ndata: ${jsonText(rpcPayload)}\n\n`;
     return respond(body, {
       status: 200,
       headers: {
@@ -393,7 +394,7 @@ export effect function venueRequest(verb:string, url:URL, body:Record<string,unk
         id: rpcId,
         result: {
           structuredContent,
-          content: [{ type: "text", text: JSON.stringify(structuredContent) }],
+          content: [{ type: "text", text: jsonText(structuredContent) }],
         },
       },
       req,

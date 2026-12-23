@@ -1,6 +1,7 @@
 import type { IncomingHttpHeaders } from "node:http"
 import { type Fixtures, nowMs, roomFor, seedCity as normalizeCity } from "./fixtures.vibe"
 import { jsonResponse, numField, strField } from "./http.vibe"
+import { fixedText } from "../../text.host.ts"
 
 const pageOf = <T>(rows: readonly T[], page: number, size: number) => rows.slice((page - 1) * size).slice(0, size);
 const pageParam = (url: URL) => Math.max(Number(url.searchParams.get("page") ?? 1) || 1, 1);
@@ -120,7 +121,7 @@ export function freelanceRequest(method:string, url:URL, body:Record<string,unkn
     const chosen = pageOf(matched, 1, limit);
 
     const edges = chosen.map((j) => {
-      const amountDollars = Number((j.budgetCents / 100).toFixed(2));
+      const amountDollars = Number(fixedText(j.budgetCents / 100, 2));
       return {
         node: {
           id: j.id,

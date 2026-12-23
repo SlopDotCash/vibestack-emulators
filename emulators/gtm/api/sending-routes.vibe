@@ -1,0 +1,51 @@
+// spec/index.md, "Story: Rehearse a market"
+import type { ServerResponse } from "node:http";
+import { Schema as S } from "effect";
+import { sendBytes, sendJson, sendRedirect, type ParsedRequest } from "vibestack/emulate";
+import type { Market } from "../../world/market.vibe";
+import { controlMarket } from "../../world/service.vibe";
+import { accountBody, type Sending } from "./sending.vibe";
+import { decodeBase64 } from "./shared.host.ts";
+
+export type Answer = { readonly status: number; readonly body: unknown };
+export const answer = (body: unknown, status = 200): Answer => ({ status, body });
+export const send = (res: ServerResponse, { status, body }: Answer) => sendJson(res, status, body);
+
+const pixel = decodeBase64("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+const shared = new Set(["clock", "violations", "timeline", "truth", "inbox", "faults", "outcomes"].map(name => "/__control/" + name));
+
+export type Checked<T> = { readonly value: T } | { readonly why: string };
+export function check<T>(schema: S.Decoder<T>, input: unknown): Checked<T> {
+  const result = S.decodeUnknownResult(schema, { onExcessProperty: "error" })(input);
+  return result._tag === "Success" ? { value: result.success } : { why: String(result.failure).replaceAll(/\s+/g, " ").slice(0, 400) };
+}
+
+export function track(sending: Sending, { method, pathname }: ParsedRequest, res: ServerResponse) {
+  const [, kind, token, index] = /^\/track\/(open|click)\/([a-f0-9]{16})(?:\/(\d+))?$/.exec(pathname) ?? [];
+  if (method !== "GET" || !kind) return false;
+  const target = sending.tracked(kind, token, index);
+  if (target === undefined) sendJson(res, 404, { error: "Unknown message" });
+  else if (kind === "click") sendRedirect(res, target);
+  else sendBytes(res, 200, pixel, "image/gif", { "cache-control": "no-store" });
+  return true;
+}
+
+export async function control(sending: Sending, market: Market, req: ParsedRequest, res: ServerResponse) {
+  sending.current();
+  if (req.method === "POST" && req.pathname === "/__control/accounts") {
+    const body = check(accountBody, req.body);
+    if ("why" in body) sendJson(res, 400, { error: body.why });
+    else {
+      const { email, name, daily_limit } = body.value;
+      const { dailyLimit, state } = sending.addSender(email, name, daily_limit);
+      sendJson(res, 200, { account: { email, daily_limit: dailyLimit, state } });
+    }
+    return true;
+  }
+  if (!shared.has(req.pathname)) return false;
+  const outcome = await runPromise(effect {
+    return controlMarket(market, req) catch (error) => ({ error: error.why });
+  });
+  sendJson(res, !outcome ? 404 : "error" in outcome ? 400 : 200, outcome ?? { error: "Unknown control route" });
+  return true;
+}

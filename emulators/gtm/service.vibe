@@ -1,45 +1,87 @@
 import { startApolloEmulator } from "./api/apollo-emulator.vibe";
 import { startBoardsEmulator } from "./api/boards-emulator.vibe";
+import { startBookingEmulator } from "./api/booking-emulator.vibe";
 import { startCommunityEmulator } from "./api/community-emulator.vibe";
 import { startEngagementEmulator } from "./api/engagement-emulator.vibe";
+import { startEnrichmentEmulator } from "./api/enrichment-emulator.vibe";
 import { startInstantlyEmulator } from "./api/instantly-emulator.vibe";
+import { startMailEmulator } from "./api/mail-emulator.vibe";
 import { startOutreachEmulator } from "./api/outreach-emulator.vibe";
-import { demoSender, startMailEmulator } from "./api/mail-emulator.vibe";
 import { startPageReelsEmulator } from "./api/page-reels-emulator.vibe";
 import { startPinsEmulator } from "./api/pins-emulator.vibe";
 import { startProfessionalEmulator } from "./api/professional-emulator.vibe";
+import { startSmartleadEmulator } from "./api/smartlead-emulator.vibe";
 import { startSocialEmulator } from "./api/social-emulator.vibe";
 import { startThreadsEmulator } from "./api/threads-emulator.vibe";
+import { startVerifierEmulator } from "./api/verifier-emulator.vibe";
 import { startBrowserEmulator } from "./web/browser-emulator.vibe";
+import { startDiscoveryPages } from "./web/discovery-pages.vibe";
+import { dataProviders } from "../data/index.vibe";
+import { createBlooioEmulator } from "../services/blooio.vibe";
+import { createDiscordEmulator } from "../services/discord.vibe";
+import { createGoogleDnsEmulator } from "../services/google-dns.vibe";
+import { createGoogleEmulator } from "../services/google.vibe";
+import { createMailServerEmulator } from "../services/mail-server.vibe";
+import { createMicrosoftGraphEmulator } from "../services/microsoft-graph.vibe";
+import { createRedditEmulator } from "../services/reddit.vibe";
+import { createTelegramEmulator } from "../services/telegram.vibe";
+import { createMarket, type Market } from "../world/market.vibe";
+import { defaultScenario } from "../world/scenario.vibe";
+import { startWorldService } from "../world/service.vibe";
 import { announce, commandLine, onShutdown } from "./service.host.ts";
 
-const services = {
+const marketServices = {
   apollo: startApolloEmulator,
-  boards: startBoardsEmulator,
+  boards: (port: number) => startBoardsEmulator(port),
+  booking: startBookingEmulator,
   community: startCommunityEmulator,
+  "discovery-pages": startDiscoveryPages,
   engagement: startEngagementEmulator,
+  enrichment: startEnrichmentEmulator,
   instantly: startInstantlyEmulator,
-  outreach: startOutreachEmulator,
-  mail: (port: number) => startMailEmulator(demoSender, port),
-  marketing: async (port: number) => {
-    const browser = await startBrowserEmulator(port);
-    return { origin: browser.origin, close: () => browser.stop() };
+  outreach: (port: number) => startOutreachEmulator(port),
+  mail: (port: number, market?: Market) => startMailEmulator(undefined, port, market),
+  marketing: async (port: number, market?: Market) => {
+    const browser = await startBrowserEmulator(port, market);
+    return { origin: browser.origin, market: browser.market, close: () => browser.stop() };
   },
-  "page-reels": startPageReelsEmulator,
-  pinterest: startPinsEmulator,
-  professional: startProfessionalEmulator,
-  social: startSocialEmulator,
-  threads: startThreadsEmulator,
+  "page-reels": (port: number) => startPageReelsEmulator(port),
+  pinterest: (port: number) => startPinsEmulator(port),
+  professional: (port: number, market?: Market) => startProfessionalEmulator(port, undefined, undefined, undefined, market),
+  smartlead: startSmartleadEmulator,
+  social: (port: number, market?: Market) => startSocialEmulator(port, undefined, undefined, undefined, undefined, undefined, undefined, market),
+  threads: (port: number) => startThreadsEmulator(port),
+  verifier: startVerifierEmulator,
+  world: (port: number, market?: Market) => startWorldService(market, port),
 };
 
-export const gtmServiceNames = Object.freeze(Object.keys(services));
+const shared = async (running: Promise<{ origin: string; stop: () => Promise<void> }>) => {
+  const server = await running;
+  return { origin: server.origin, close: () => server.stop() };
+};
+const local = (port: number) => ({ host: "127.0.0.1", port });
+const sharedServices = {
+  blooio: (port: number) => shared(createBlooioEmulator(local(port))),
+  discord: (port: number) => shared(createDiscordEmulator(local(port))),
+  discovery: (port: number) => shared(dataProviders.discovery(local(port))),
+  google: (port: number) => shared(createGoogleEmulator(local(port))),
+  "google-dns": (port: number) => shared(createGoogleDnsEmulator(local(port))),
+  "mail-server": (port: number) => shared(createMailServerEmulator(local(port))),
+  "microsoft-graph": (port: number) => shared(createMicrosoftGraphEmulator(local(port))),
+  reddit: (port: number) => shared(createRedditEmulator(local(port))),
+  telegram: (port: number) => shared(createTelegramEmulator(local(port))),
+};
+const services = { ...marketServices, ...sharedServices };
 
-export async function startGtmService(name: string, port = 0) {
+export const gtmServiceNames = Object.freeze(Object.keys(services));
+export const gtmHealthPath = (name: string) => Object.hasOwn(sharedServices, name) ? "/__control/state" : "/health";
+
+export async function startGtmService(name: string, port = 0, market: Market = createMarket(defaultScenario)) {
   if (!Object.hasOwn(services, name)) throw new Error("Choose a GTM service from " + gtmServiceNames.join(", "));
   if (!Number.isSafeInteger(port) || (port !== 0 && (port < 1024 || port > 65535))) {
     throw new Error("Expected 0 or a local port between 1024 and 65535");
   }
-  const server = await services[name as keyof typeof services](port);
+  const server = await services[name as keyof typeof services](port, market);
   const url = URL.parse(server.origin);
   if (!url || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.origin !== server.origin ||
     Number(url.port) < 1024 || (port && Number(url.port) !== port)) {
@@ -50,7 +92,11 @@ export async function startGtmService(name: string, port = 0) {
 }
 
 // spec/index.md, "Story: Enter a simulation"
-export async function startGtmSuite(startSocial: () => ReturnType<typeof startSocialEmulator> = startSocialEmulator) {
+// spec/index.md, "Story: Rehearse a market"
+export async function startGtmSuite(
+  startSocial: typeof startSocialEmulator = startSocialEmulator,
+  market: Market = createMarket(defaultScenario),
+) {
   const cleanup: Array<() => Promise<void>> = [];
   async function open<T extends { close: () => Promise<void> }>(pending: Promise<T>) {
     const service = await pending;
@@ -62,24 +108,38 @@ export async function startGtmSuite(startSocial: () => ReturnType<typeof startSo
     for (const result of results) if (result.status === "rejected") throw new Error("Could not stop a GTM service");
   }
   try {
-    const professional = await open(services.professional(0));
+    const professional = await open(services.professional(0, market));
     const threads = await open(services.threads(0));
     const pins = await open(services.pinterest(0));
     const pageReels = await open(services["page-reels"](0));
     const boards = await open(services.boards(0));
-    const apollo = await open(services.apollo(0));
-    const engagement = await open(services.engagement(0));
-    const instantly = await open(services.instantly(0));
+    const apollo = await open(services.apollo(0, market));
+    const engagement = await open(services.engagement(0, market));
+    const instantly = await open(services.instantly(0, market));
     const outreach = await open(services.outreach(0));
-    const mail = await open(services.mail(0));
-    const community = await open(services.community(0));
-    const social = await open(startSocial());
-    const marketing = await open(services.marketing(0));
-    return { close, engagement, instantly, outreach, professional, threads, pins, pageReels, boards, apollo, mail, community, social, marketing,
+    const mail = await open(services.mail(0, market));
+    const community = await open(services.community(0, market));
+    const social = await open(startSocial(0, undefined, undefined, undefined, undefined, undefined, undefined, market));
+    if (social.market !== market) throw new Error("The social service must use the suite's market. Pass the eighth argument, market, on to startSocialEmulator.");
+    const marketing = await open(services.marketing(0, market));
+    const smartlead = await open(services.smartlead(0, market));
+    const verifier = await open(services.verifier(0, market));
+    const enrichment = await open(services.enrichment(0, market));
+    const booking = await open(services.booking(0, market));
+    const discoveryPages = await open(services["discovery-pages"](0, market));
+    const discovery = await open(services.discovery(0));
+    const discord = await open(services.discord(0));
+    const telegram = await open(services.telegram(0));
+    const reddit = await open(services.reddit(0));
+    const world = await open(services.world(0, market));
+    return { close, market, world, engagement, instantly, outreach, professional, threads, pins, pageReels, boards, apollo, mail, community, social, marketing,
+      smartlead, verifier, enrichment, booking, discoveryPages, discovery, discord, telegram, reddit,
       endpoints: { engagement: engagement.origin, instantly: instantly.origin, outreach: outreach.origin,
         boards: boards.origin, apollo: apollo.origin, mail: mail.origin, community: community.origin,
         professional: professional.origin, threads: threads.origin, pins: pins.origin, page_reels: pageReels.origin,
-        social: social.origin, marketing: marketing.origin } };
+        social: social.origin, marketing: marketing.origin, smartlead: smartlead.origin, verifier: verifier.origin, enrichment: enrichment.origin,
+        booking: booking.origin, discovery_pages: discoveryPages.origin, discovery: discovery.origin,
+        discord: discord.origin, telegram: telegram.origin, reddit: reddit.origin, world: world.origin } };
   } catch (error) {
     await close();
     throw error;

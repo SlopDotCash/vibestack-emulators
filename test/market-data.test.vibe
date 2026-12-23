@@ -1,0 +1,428 @@
+// spec/index.md, "Story: Rehearse a market"
+import { expect, it } from "@effect/vitest"
+import { startApolloEmulator } from "../emulators/gtm/api/apollo-emulator.vibe"
+import { clayDelayMs, clayTablePath, clayWebhookToken, peopleDataLabsKey, startEnrichmentEmulator } from "../emulators/gtm/api/enrichment-emulator.vibe"
+import { hunterKey, startVerifierEmulator, zeroBounceKey } from "../emulators/gtm/api/verifier-emulator.vibe"
+import { startMockServices } from "../emulators/thenetwork/index.ts"
+import { createMarket, type Market } from "../emulators/world/market.vibe"
+import { dayMs, defaultScenario, generateScenario, type Company, type Person, type Scenario } from "../emulators/world/scenario.vibe"
+import { startWorldService } from "../emulators/world/service.vibe"
+import { http, listen, parse, raw, readJson } from "./journeys.vibe"
+
+const check = (assertion: () => void) => Effect.try(assertion)
+const seller = "seller@field-notes.example"
+const realStatuses = ["verified", "unverified", "extrapolated", "unavailable", null]
+
+const firm: Company = {
+  id: "firm", name: "Tamsel Freight", domain: "tamsel.example", industry: "logistics", employees: 300, value: 36000, segment: "small", stage: "series-a",
+  city: "New York", state: "New York", country: "United States", founded: 2001, emailPattern: "first.last", catchAll: false, mx: "mx.tamsel.example",
+  signals: [{ kind: "expansion", atMs: Date.UTC(2026, 0, 2), text: "Tamsel Freight opened a second depot.", url: "https://tamsel.example/news/expansion" }],
+}
+const firms: Company[] = [
+  firm,
+  { ...firm, id: "twin", name: "Orvane Logistics", domain: "orvane.example", mx: "mx.orvane.example", employees: 5000, segment: "large", stage: "public", city: "London", state: "England", country: "United Kingdom" },
+  { ...firm, id: "open", name: "Brindle Foods", domain: "brindle.example", mx: "mx.brindle.example", industry: "food production", catchAll: true, stage: "seed" },
+  { ...firm, id: "dark", name: "Wexlane Energy", domain: "wexlane.example", mx: null, industry: "renewable energy", segment: "mid", stage: "private", employees: 900, city: "Austin", state: "Texas" },
+]
+const titles = ["Marketing Director", "Chief Technology Officer", "CTO", "Vice President of Operations", "VP Sales", "President", "Co-Founder & CEO", "Head of Sales"]
+const lead = (n: number, more: Partial<Person> = {}): Person => ({
+  id: "lead-" + n, companyId: "firm", name: "Ada Norwick" + "abcdefghijkl".charAt(n), title: titles[n % titles.length] ?? "", seniority: "director", city: "New York", role: "buyer",
+  reportsTo: null, email: "ada.norwick" + "abcdefghijkl".charAt(n) + "@tamsel.example", emailState: "valid", reportedEmailState: "verified", phone: "+12125550" + (100 + n),
+  handles: { linkedin: "ada-norwick-" + n }, timeZone: "America/New_York", persona: "eager", ...more,
+})
+const scene = (people: Person[] = titles.map((_, n) => lead(n)), seed = 1): Scenario =>
+  ({ seed, startMs: Date.UTC(2026, 0, 5, 14), kind: "enterprise", companies: firms, people, history: [], faults: [] })
+
+type Service = { origin: string; close: () => Promise<void> }
+const open = <T extends Service>(start: () => Promise<T>) => acquireRelease(tryPromise(start), service => promise(() => service.close()))
+const caller = (origin: string, headers: Record<string, string> = {}) => effect (path: string, body?: unknown, status = 200, method = body === undefined ? "GET" : "POST") => {
+  const response = try http(origin + path, { method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+  const data = try readJson(response)
+  try check(() => expect(response.status, path + " " + JSON.stringify(data)).toBe(status))
+  return data
+}
+const apolloCaller = (origin: string) => caller(origin, { "x-api-key": "sim-apollo-api-key" })
+type Named = { title: string; id: string; name: string; email: string | null; email_status: string | null; domain: string; primary_domain: string }
+const titled = (body: { people: Named[] }) => body.people.map(row => row.title)
+const domains = (body: { organizations: Named[] }) => body.organizations.map(row => row.primary_domain)
+
+const mockSeeds = [7, 42]
+effect function network(seed: number) {
+  const server = try acquireRelease(tryPromise(() => startMockServices({ port: 0, seed })), service => promise(() => service.stop(true)))
+  const call = caller(server.url, { "x-api-key": "rehearsal-key" })
+  return { call, people: effect (query: object) => {
+    const rows: Named[] = []
+    for (let page = 1; page < 10; page++) {
+      const body = try call("/ops/apollo/v1/mixed_people/search", { ...query, page, per_page: 100 })
+      rows.push(...body.people)
+      if (page >= body.pagination.total_pages) break
+    }
+    return rows
+  } }
+}
+
+it.live("An Apollo search for a CTO returns no director and expands common title abbreviations", () => scoped(effect {
+  const { origin } = try open(() => startApolloEmulator(0, createMarket(scene())))
+  const apollo = apolloCaller(origin)
+  const search = effect (...person_titles: string[]) => titled(try apollo("/api/v1/mixed_people/api_search", { person_titles }))
+  const found = {
+    cto: try search("CTO"), long: try search("Chief Technology Officer"), dotted: try search("C.T.O."), vp: try search("VP"), vice: try search("vice president operations"),
+    president: try search("President"), ceo: try search("CEO"), founder: try search("Founder"), sales: try search("sales head"), director: try search("Director of Marketing"),
+    part: try search("Direct"), filler: try search("of the"), two: try search("CEO", "CTO"),
+  }
+  const keywords = try apollo("/api/v1/mixed_people/api_search", { q_keywords: "cto" })
+  try check(() => {
+    expect(found.cto).toEqual(["Chief Technology Officer", "CTO"])
+    expect([found.long, found.dotted]).toEqual([found.cto, found.cto])
+    expect(found.vp).toEqual(["Vice President of Operations", "VP Sales"])
+    expect(found.vice).toEqual(["Vice President of Operations"])
+    expect(found.president).toEqual(["President"])
+    expect([found.ceo, found.founder]).toEqual([["Co-Founder & CEO"], ["Co-Founder & CEO"]])
+    expect([found.sales, found.director, found.part, found.filler]).toEqual([["Head of Sales"], ["Marketing Director"], [], []])
+    expect(found.two).toEqual(["Chief Technology Officer", "CTO", "Co-Founder & CEO"])
+    expect(titled(keywords)).toEqual(found.cto)
+  })
+}), 60000)
+
+it.live("The Network's Apollo search for a CTO returns only chief technology officers", () => scoped(effect {
+  for (const seed of mockSeeds) {
+    const { people } = try network(seed)
+    const cto = try people({ person_titles: ["CTO"] }), long = try people({ person_titles: ["chief technology officer"] })
+    const keyword = try people({ q_keywords: "cto" }), directors = try people({ person_titles: ["Director"] })
+    try check(() => {
+      expect(cto.length).toBeGreaterThan(0)
+      expect(cto.filter(row => !/\bCTO\b|chief technology officer/i.test(row.title)).map(row => row.title)).toEqual([])
+      expect(long.map(row => row.id)).toEqual(cto.map(row => row.id))
+      expect(keyword.filter(row => !/\bCTO\b|chief technology officer/i.test(row.title)).map(row => row.title)).toEqual([])
+      expect(directors.length).toBeGreaterThan(0)
+      expect(directors.every(row => /\bdirector\b/i.test(row.title))).toBe(true)
+    })
+  }
+}), 60000)
+
+it.live("The Network's Apollo reports only real address states and never which address will bounce", () => scoped(effect {
+  const reports: Map<string, string | null>[] = []
+  for (const seed of mockSeeds) {
+    const { call, people } = try network(seed)
+    const rows = try people({})
+    const world: { id: string; apollo: { id: string } }[] = (try call("/_mock/world/people?disposition=hard_bounce_invalid&limit=200")).people
+    const doomed = new Set(world.map(row => row.apollo.id))
+    const bouncing = rows.filter(row => doomed.has(row.id))
+    const matched = try call("/ops/apollo/v1/people/match", { id: bouncing[0]?.id ?? "" })
+    reports.push(new Map(rows.map(row => [row.id, row.email_status])))
+    try check(() => {
+      expect([...new Set(rows.map(row => row.email_status))].filter(status => !realStatuses.includes(status))).toEqual([])
+      expect(bouncing.length).toBeGreaterThan(2)
+      expect(new Set(bouncing.map(row => row.email_status)).has("verified")).toBe(true)
+      expect(rows.some(row => row.email_status !== "verified" && !doomed.has(row.id))).toBe(true)
+      expect(matched.person.email_status).toBe(bouncing[0]?.email_status)
+    })
+  }
+  try check(() => expect([...reports[0] ?? []].filter(([id, status]) => reports[1]?.has(id) && reports[1]?.get(id) !== status).length).toBeGreaterThan(0))
+}), 60000)
+
+it.live("The Network's Apollo finds companies by domain, keyword, size and likeness", () => scoped(effect {
+  const { call } = try network(7)
+  const search = effect (query: object) => {
+    const rows: (Named & { industry: string; estimated_num_employees: number })[] = (try call("/ops/apollo/v1/mixed_companies/search", { ...query, per_page: 100 })).organizations
+    return rows
+  }
+  const [model] = try search({})
+  if (!model) return try check(() => expect(model).toBeDefined())
+  const exact = try search({ q_organization_domains_list: [model.primary_domain] }), sized = try search({ organization_num_employees_ranges: ["1,20", "30,60"] })
+  const tagged = try search({ q_organization_keyword_tags: [model.industry] }), alike = try search({ lookalike_organization_ids: [model.id] })
+  try check(() => {
+    expect(new Set(domains({ organizations: exact }))).toEqual(new Set([model.primary_domain]))
+    expect(sized.length).toBeGreaterThan(0)
+    expect(sized.every(({ estimated_num_employees: size }) => size >= 1 && size <= 20 || size >= 30 && size <= 60)).toBe(true)
+    expect(tagged.map(row => row.id)).toContain(model.id)
+    expect(alike.some(row => row.id === model.id)).toBe(false)
+    expect(alike.every(row => row.industry === model.industry)).toBe(true)
+  })
+}), 60000)
+
+it.live("Apollo serves the market's own people and reports an address state that can be wrong", () => scoped(effect {
+  const seen: string[] = []
+  for (const scenario of [generateScenario({ seed: 5 }), generateScenario({ seed: 6 })]) {
+    const market = createMarket(scenario)
+    const { origin } = try open(() => startApolloEmulator(0, market))
+    const apollo = apolloCaller(origin)
+    const wrong = scenario.people.find(row => row.emailState === "invalid" && row.reportedEmailState === "verified")
+    const reported: (string | null)[] = []
+    for (const { id, email, reportedEmailState, companyId, name } of scenario.people) {
+      const { person } = try apollo("/api/v1/people/match", { id })
+      const company = market.company(companyId)
+      try check(() => {
+        expect(person).toMatchObject({ id, name, email_status: reportedEmailState, email: reportedEmailState === "unavailable" ? null : email })
+        expect(person.organization).toMatchObject({ id: companyId, name: company?.name, primary_domain: company?.domain, city: company?.city, country: company?.country })
+        expect(JSON.stringify(person)).not.toMatch(/"persona"|emailState|catchAll|"(?:invalid|full|catch-all|spam-reporter|stopper)"/)
+      })
+      reported.push(person.email_status)
+    }
+    try check(() => {
+      expect(reported.filter(status => !realStatuses.includes(status))).toEqual([])
+      expect(wrong).toBeDefined()
+    })
+    if (wrong) {
+      market.touch({ channel: "email", kind: "send", account: seller, to: wrong.email, subject: "Radio outages", text: "Hello. Reply STOP to opt out." })
+      market.advance(dayMs)
+      try check(() => expect(market.inbox(seller).map(row => row.kind)).toEqual(["bounce"]))
+    }
+    seen.push(JSON.stringify(try apollo("/api/v1/mixed_people/api_search", { person_seniorities: ["vp", "director", "c_suite"] })))
+  }
+  try check(() => expect(seen[0]).not.toBe(seen[1]))
+}), 60000)
+
+it.live("An address Apollo does not have is withheld from search and cannot be matched", () => scoped(effect {
+  const people = [lead(0, { reportedEmailState: "unavailable" }), lead(1, { reportedEmailState: "extrapolated", handles: { x: "ada_norwick" } })]
+  const { origin } = try open(() => startApolloEmulator(0, createMarket(scene(people))))
+  const apollo = apolloCaller(origin)
+  const search = try apollo("/api/v1/mixed_people/api_search", { q_organization_domains_list: ["tamsel.example"] })
+  const byId = try apollo("/api/v1/people/match", { id: "lead-0" }), byEmail = try apollo("/api/v1/people/match", { email: people[0]?.email })
+  const second = try apollo("/api/v1/people/match", { id: "lead-1" })
+  const located = try apollo("/api/v1/mixed_people/api_search", { person_locations: ["New York, US"] }), near = try apollo("/api/v1/mixed_people/api_search", { person_locations: ["York"], organization_locations: ["United Kingdom"] })
+  try check(() => {
+    expect(search.people.map((row: { has_email: boolean }) => row.has_email)).toEqual([false, true])
+    expect(byId.person).toMatchObject({ email: null, email_status: "unavailable" })
+    expect(byEmail.person).toBeNull()
+    expect(second.person).toMatchObject({ email_status: "extrapolated", extrapolated_email_confidence: 0.6, linkedin_url: null, twitter_url: "https://twitter.com/ada_norwick" })
+    expect([located.total_entries, near.total_entries]).toEqual([2, 0])
+  })
+}), 60000)
+
+it.live("Apollo finds companies by domain, keyword, place, size, funding stage and likeness", () => scoped(effect {
+  const { origin } = try open(() => startApolloEmulator(0, createMarket(scene())))
+  const apollo = apolloCaller(origin)
+  const find = effect (query: string) => domains(try apollo("/api/v1/mixed_companies/search?" + query, undefined, 200, "POST"))
+  const found = {
+    domain: try find("q_organization_domains_list[]=wexlane.example"), keyword: try find("q_organization_keyword_tags[]=logistics"), part: try find("q_organization_keyword_tags[]=log"),
+    place: try find("organization_locations[]=Austin,+Texas"), us: try find("organization_locations[]=US"), uk: try find("organization_locations[]=UK"),
+    size: try find("organization_num_employees_ranges[]=501,1000&organization_num_employees_ranges[]=5000,9000"),
+    seed: try find("organization_latest_funding_stage_cd[]=0"), either: try find("organization_latest_funding_stage_cd[]=0&organization_latest_funding_stage_cd[]=2"),
+    alike: try find("lookalike_organization_ids[]=firm"), unknown: try find("lookalike_organization_ids[]=nobody"), both: try find("lookalike_organization_ids[]=firm&organization_locations[]=UK"),
+  }
+  const page = try apollo("/api/v1/mixed_companies/search?q_organization_domains_list[]=tamsel.example", undefined, 200, "POST")
+  for (const query of ["organization_latest_funding_stage_cd[]=seed", "lookalike_organization_ids[]=firm&lookalike_organization_ids[]=firm", "lookalike_organization_ids=firm"]) {
+    try apollo("/api/v1/mixed_companies/search?" + query, undefined, 422, "POST")
+  }
+  const known = try apollo("/api/v1/organizations/enrich?domain=orvane.example"), none = try apollo("/api/v1/organizations/enrich?domain=nobody.example")
+  try check(() => {
+    expect(found).toEqual({
+      domain: ["wexlane.example"], keyword: ["tamsel.example", "orvane.example"], part: [], place: ["wexlane.example"],
+      us: ["tamsel.example", "brindle.example", "wexlane.example"], uk: ["orvane.example"], size: ["orvane.example", "wexlane.example"],
+      seed: ["brindle.example"], either: ["tamsel.example", "brindle.example"], alike: ["orvane.example", "brindle.example"], unknown: [], both: ["orvane.example"],
+    })
+    expect(page.organizations[0]).toMatchObject({ latest_funding_stage: "Series A", estimated_num_employees: 300, raw_address: "New York, New York, United States" })
+    expect(known.organization).toMatchObject({ name: "Orvane Logistics", latest_funding_stage: null })
+    expect(none).toEqual({})
+  })
+}), 60000)
+
+const zero = (origin: string) => {
+  const call = caller(origin)
+  return (email: string) => call("/v2/validate?api_key=" + zeroBounceKey + "&email=" + encodeURIComponent(email) + "&ip_address=")
+}
+const answerSeed = (address: string, wanted: string, people: Person[]) =>
+  Array.from({ length: 400 }, (_, seed) => seed).find(seed => createMarket(scene(people, seed)).mailbox(address).answer === wanted) ?? -1
+
+it.live("ZeroBounce answers valid, invalid, catch-all and unknown, and charges nothing for unknown", () => scoped(effect {
+  const people = [lead(0), lead(1, { emailState: "invalid" }), lead(2, { emailState: "full" }), lead(3, { companyId: "open", email: "ada@brindle.example", emailState: "catch-all" })]
+  const calm = Array.from({ length: 400 }, (_, seed) => seed).find(seed => {
+    const market = createMarket(scene(people, seed))
+    return people.every((row, n) => market.mailbox(row.email).answer === ["accepts", "refused", "full", "accepts-all"][n]) &&
+      market.mailbox("nobody@tamsel.example").answer === "refused" && market.mailbox("nobody@brindle.example").answer === "accepts-all"
+  }) ?? -1
+  const { origin } = try open(() => startVerifierEmulator(0, createMarket(scene(people, calm))))
+  const verify = zero(origin), call = caller(origin)
+  const rows: { status: string; sub_status: string; mx_found: string }[] = []
+  for (const email of [...people.map(row => row.email), "nobody@tamsel.example", "nobody@brindle.example", "ada@wexlane.example", "ada@unknown.example", "not-an-address"]) rows.push(try verify(email))
+  const credits = try call("/v2/getcredits?api_key=" + zeroBounceKey), stranger = try call("/v2/getcredits?api_key=wrong"), denied = try call("/v2/validate?api_key=wrong&email=a%40tamsel.example", undefined, 400)
+  try check(() => {
+    expect(rows.map(row => [row.status, row.sub_status, row.mx_found])).toEqual([
+      ["valid", "", "true"], ["invalid", "mailbox_not_found", "true"], ["invalid", "mailbox_quota_exceeded", "true"], ["catch-all", "", "true"],
+      ["invalid", "mailbox_not_found", "true"], ["catch-all", "", "true"], ["invalid", "no_dns_entries", "false"], ["invalid", "no_dns_entries", "false"], ["invalid", "failed_syntax_check", "false"],
+    ])
+    expect(rows[0]).toMatchObject({ address: people[0]?.email, domain: "tamsel.example", mx_record: "mx.tamsel.example", firstname: "Ada", processed_at: "2026-01-05 14:00:00.000" })
+    expect([credits, stranger]).toEqual([{ Credits: "991" }, { Credits: "-1" }])
+    expect(JSON.stringify(denied)).not.toContain("wrong")
+  })
+  const quiet = try open(() => startVerifierEmulator(0, createMarket(scene(people, answerSeed(lead(0).email, "no-answer", people)))))
+  const unknown = try zero(quiet.origin)(lead(0).email), kept = try caller(quiet.origin)("/v2/getcredits?api_key=" + zeroBounceKey)
+  const day = Array.from({ length: 5 }, () => { quiet.market.advance(dayMs); return quiet.market.mailbox(lead(0).email).answer })
+  try check(() => {
+    expect([unknown.status, unknown.sub_status, kept.Credits]).toEqual(["unknown", "timeout_exceeded", "1000"])
+    expect(day).toContain("accepts")
+  })
+}), 60000)
+
+it.live("A guessed address is confirmed by the verifier, and a verified address that bounced is refused afterwards", () => scoped(effect {
+  const people = [lead(0), lead(1, { emailState: "invalid" })]
+  const market = createMarket(scene(people, answerSeed(lead(1).email, "accepts", people)))
+  const { origin } = try open(() => startVerifierEmulator(0, market))
+  const verify = zero(origin), hunter = caller(origin, { "x-api-key": hunterKey })
+  const before = try verify(lead(1).email)
+  market.touch({ channel: "email", kind: "send", account: seller, to: lead(1).email, subject: "Radio outages", text: "Hello. Reply STOP to opt out." })
+  market.advance(dayMs)
+  const after = try verify(lead(1).email), other = try hunter("/v2/email-verifier?email=" + lead(1).email)
+  const state = try caller(origin)("/__control/state")
+  const known = try hunter("/v2/domain-search?domain=tamsel.example")
+  const guesses = ["{f}{last}", "{first}.{last}"].map(pattern => pattern.replace("{first}", "ada").replace("{f}", "a").replace("{last}", "norwicka") + "@tamsel.example")
+  const answers: string[] = []
+  for (const guess of guesses) answers.push((try hunter("/v2/email-verifier?email=" + guess)).data.status)
+  try check(() => {
+    expect([before.status, market.inbox(seller).map(row => row.kind)]).toEqual(["valid", ["bounce"]])
+    expect(["invalid", "do_not_mail"]).toContain(after.status)
+    expect(other.data).toMatchObject({ status: "invalid", result: "undeliverable", score: 0 })
+    expect(state.state.records.map((row: { recently_bounced: boolean }) => row.recently_bounced)).toEqual([false, true, true])
+    expect(known.data).toMatchObject({ pattern: "{first}.{last}", organization: "Tamsel Freight", accept_all: false })
+    expect(answers[0]).toBe("invalid")
+    expect(["valid", "unknown"]).toContain(answers[1])
+  })
+}), 60000)
+
+it.live("Hunter finds, searches and verifies with its own shapes, credits and refusals", () => scoped(effect {
+  const people = [lead(0), lead(1, { reportedEmailState: "unavailable" }), lead(2, { reportedEmailState: "extrapolated" })]
+  const { origin } = try open(() => startVerifierEmulator(0, createMarket(scene(people, 3))))
+  const hunter = caller(origin, { authorization: "Bearer " + hunterKey }), control = caller(origin)
+  const found = try hunter("/v2/email-finder?domain=tamsel.example&first_name=Ada&last_name=Norwicka")
+  const guessed = try hunter("/v2/email-finder?company=Tamsel+Freight&full_name=Hugo+Wetherley"), miss = try hunter("/v2/email-finder?domain=nobody.example&first_name=Hugo&last_name=Wetherley")
+  const all = try hunter("/v2/domain-search?domain=tamsel.example&limit=1&offset=1"), account = try hunter("/v2/account")
+  const missing = try hunter("/v2/email-finder?domain=tamsel.example", undefined, 400), malformed = try hunter("/v2/email-verifier?email=nope", undefined, 400)
+  const stranger = try control("/v2/email-verifier?email=a%40tamsel.example&api_key=wrong", undefined, 401)
+  try control("/__control/quota", { provider: "hunter", credits: 0, refusals: 1 })
+  const limited = try hunter("/v2/email-verifier?email=a%40tamsel.example", undefined, 403), spent = try hunter("/v2/email-verifier?email=a%40tamsel.example", undefined, 429)
+  try control("/__control/quota", { provider: "zerobounce", credits: 1, refusals: 1 })
+  const path = "/v2/validate?api_key=" + zeroBounceKey + "&email=nobody%40tamsel.example"
+  try control(path, undefined, 429)
+  const batch = effect (size: number, status: number) => try control("/v2/validatebatch", { api_key: zeroBounceKey, email_batch: Array.from({ length: size }, () => ({ email_address: "not-an-address" })) }, status)
+  try batch(2, 400)
+  const bulk = try batch(1, 200)
+  try control(path, undefined, 400)
+  try control("/__control/quota", { provider: "constructor" }, 400)
+  try check(() => {
+    expect(found.data).toMatchObject({ email: people[0]?.email, score: 96, position: "Marketing Director", company: "Tamsel Freight" })
+    expect(guessed.data).toMatchObject({ email: "hugo.wetherley@tamsel.example", score: 30, position: null, verification: { status: null } })
+    expect(miss.data).toMatchObject({ email: null, score: null })
+    expect([all.meta.results, all.data.emails.map((row: { value: string; confidence: number }) => [row.value, row.confidence])]).toEqual([2, [[people[2]?.email, 68]]])
+    expect(account.data.requests.credits.available).toBe(500)
+    expect([missing, malformed, stranger, limited, spent].map(row => row.errors[0].code)).toEqual([400, 400, 401, 403, 429])
+    expect(bulk).toMatchObject({ email_batch: [{ status: "invalid", sub_status: "failed_syntax_check" }], errors: [] })
+  })
+}), 60000)
+
+it.live("People Data Labs scores a match, misses with 404 and charges only for a match", () => scoped(effect {
+  const { origin } = try open(() => startEnrichmentEmulator(0, createMarket(scene([lead(0), lead(1, { reportedEmailState: "unavailable", city: "Boston" })]))))
+  const pdl = caller(origin, { "x-api-key": peopleDataLabsKey }), control = caller(origin)
+  const person = "/v5/person/enrich?", company = "/v5/company/enrich?"
+  const byEmail = try pdl(person + "email=" + lead(0).email), both = try pdl(person + "profile=linkedin.com/in/ada-norwick-0&name=Ada+Norwicka"), wrongName = try pdl(person + "email=" + lead(0).email + "&name=Hugo+Wetherley")
+  const named = try pdl(person + "first_name=Ada&last_name=Norwicka&company=tamsel.example"), placed = try pdl(person + "name=Ada+Norwicka&company=Tamsel+Freight&location=New+York")
+  const hidden = try pdl(person + "phone=%2B12125550101"), same = try pdl(person + "pdl_id=" + byEmail.data.id)
+  try pdl(person + "name=Ada+Norwicka&company=tamsel.example&min_likelihood=8", undefined, 404)
+  const miss = try pdl(person + "email=nobody%40tamsel.example", undefined, 404)
+  try pdl(person + "email=" + lead(1).email, undefined, 404)
+  try pdl(person + "name=Ada+Norwicka", undefined, 400)
+  try control(person + "email=" + lead(0).email, undefined, 401)
+  const site = try pdl(company + "website=https://www.orvane.example/about"), byName = try pdl(company + "name=brindle+foods"), gone = try pdl(company + "website=nobody.example", undefined, 404)
+  try pdl(company, undefined, 400)
+  const state = try control("/__control/state")
+  try control("/__control/quota", { provider: "peopledatalabs", credits: 0, refusals: 1 })
+  const limited = try pdl(company + "name=Brindle+Foods", undefined, 429), spent = try pdl(company + "name=Brindle+Foods", undefined, 402)
+  try check(() => {
+    expect([byEmail, both, wrongName, named, placed, hidden].map(row => row.likelihood)).toEqual([9, 10, 4, 7, 8, 9])
+    expect(byEmail.data).toMatchObject({ full_name: "ada norwicka", work_email: lead(0).email, job_title: "marketing director", job_title_levels: ["director"], job_company_name: "tamsel freight",
+      job_company_website: "tamsel.example", job_company_size: "201-500", linkedin_url: "linkedin.com/in/ada-norwick-0", location_name: "new york, new york, united states" })
+    expect([hidden.data.work_email, hidden.data.emails, hidden.data.location_locality]).toEqual([null, [], "boston"])
+    expect(same.data).toEqual(byEmail.data)
+    expect([miss, gone].map(row => [row.status, row.error.type])).toEqual([[404, "not_found"], [404, "not_found"]])
+    expect(site).toMatchObject({ status: 200, likelihood: 10, display_name: "Orvane Logistics", employee_count: 5000, size: "1001-5000", type: "public", latest_funding_stage: null })
+    expect(byName).toMatchObject({ likelihood: 6, website: "brindle.example", latest_funding_stage: "seed" })
+    expect(state.state.quotas.peopledatalabs.credits).toBe(91)
+    expect([limited.error.type, spent.error.type]).toEqual(["rate_limit_error", "payment_required"])
+    expect(JSON.stringify([byEmail, hidden, site])).not.toMatch(/"persona"|emailState|catchAll|catch_all/)
+  })
+}), 60000)
+
+it.live("A Clay table takes a row and posts its enriched columns to a local callback only after the clock moves", () => scoped(effect {
+  const collector = try listen(() => ({ status: 200 }))
+  const market = createMarket(scene([lead(0), lead(1, { reportedEmailState: "unavailable" })]))
+  const { origin } = try open(() => startEnrichmentEmulator(0, market)), world = try open(() => startWorldService(market))
+  const clay = caller(origin, { "x-clay-webhook-auth": clayWebhookToken }), clock = caller(world.origin), control = caller(origin)
+  const callback_url = collector.url("/clay")
+  const taken = try clay(clayTablePath, { "Full Name": "Ada Norwicka", "Company Domain": "tamsel.example", note: "wave one", callback_url })
+  try clay(clayTablePath, { linkedin_url: "https://www.linkedin.com/in/ada-norwick-1", callback_url })
+  try clay(clayTablePath, { company: "Nobody Works", callback_url })
+  try clay(clayTablePath, { company: "Brindle Foods" })
+  try clay(clayTablePath, { company: "Brindle Foods", callback_url: "https://hooks.field-notes.example/clay" }, 400)
+  try clay(clayTablePath, [], 400)
+  try control(clayTablePath, { company: "Brindle Foods" }, 401)
+  const early = try clock("/__control/clock", { advance_ms: clayDelayMs - 1 })
+  const waiting = collector.hits.length
+  const moved = try clock("/__control/clock", { advance_ms: 1 }), later = try clock("/__control/clock", { advance_ms: dayMs })
+  const posted: { row_id: string }[] = []
+  for (const hit of collector.hits) posted.push(try parse(hit.body))
+  try control("/__control/quota", { provider: "clay", credits: 1, refusals: 1 })
+  try clay(clayTablePath, { email: lead(0).email }, 429)
+  try clay(clayTablePath, { email: lead(0).email, callback_url })
+  try clock("/__control/clock", { advance_ms: clayDelayMs })
+  const broke = try parse(collector.hits.at(-1)?.body ?? "{}")
+  try check(() => {
+    expect([taken, early.fetches, waiting, later.fetches]).toEqual([{ success: true }, [], 0, []])
+    expect(moved.fetches.map((row: { profile: string; status: number }) => [row.profile, row.status])).toEqual([["webhook", 200], ["webhook", 200], ["webhook", 200]])
+    expect(collector.hits.slice(0, 3).map(hit => [hit.method, hit.path, hit.headers["content-type"], hit.headers["user-agent"]])).toEqual(Array.from({ length: 3 }, () => ["POST", "/clay", "application/json", "Clay/1.0"]))
+    expect(posted[0]).toMatchObject({ enrichment_status: "found", row: { note: "wave one" }, enriched: { company_name: "Tamsel Freight", company_employees: 300, job_title: "Marketing Director",
+      work_email: lead(0).email, work_email_status: "verified", latest_signal: "Tamsel Freight opened a second depot." } })
+    expect(posted[1]).toMatchObject({ enrichment_status: "found", enriched: { full_name: "Ada Norwickb", work_email: null, work_email_status: "unavailable" } })
+    expect(posted[2]).toMatchObject({ enrichment_status: "not_found", enriched: { company_name: null, full_name: null } })
+    expect(new Set(posted.map(row => row.row_id)).size).toBe(3)
+    expect(broke).toMatchObject({ enrichment_status: "out_of_credits", enriched: null })
+  })
+}), 60000)
+
+it.live("Resetting the market restores vendor credits, refusals, records and Apollo's counters", () => scoped(effect {
+  const market = createMarket(scene())
+  const apollo = try open(() => startApolloEmulator(0, market))
+  const verifier = try open(() => startVerifierEmulator(0, market))
+  const enrichment = try open(() => startEnrichmentEmulator(0, market))
+  const people = apolloCaller(apollo.origin), checks = caller(verifier.origin), pdl = caller(enrichment.origin, { "x-api-key": peopleDataLabsKey })
+  const email = lead(0).email
+  const round = effect () => [
+    try people("/api/v1/people/match", { email }), try checks("/v2/validate?api_key=" + zeroBounceKey + "&ip_address=&email=" + encodeURIComponent(email)),
+    try checks("/v2/getcredits?api_key=" + zeroBounceKey), try pdl("/v5/person/enrich?email=" + encodeURIComponent(email)),
+    try people("/__control/state"), try checks("/__control/state"), try pdl("/__control/state"),
+  ]
+  const first = try round()
+  try checks("/__control/quota", { provider: "zerobounce", credits: 0, refusals: 3 })
+  try pdl("/__control/quota", { provider: "peopledatalabs", credits: 0 })
+  try people("/__control/timeout", {})
+  market.reset()
+  const second = try round()
+  try check(() => {
+    expect(second).toEqual(first)
+    expect(first[2]).toEqual({ Credits: "999" })
+    expect(first[4].state).toMatchObject({ matches: 1, credits: 1, timeout: false })
+  })
+}))
+
+it.live("Data vendors refuse browsers, foreign hosts and unknown routes, and agree on one market", () => scoped(effect {
+  const market: Market = createMarket(defaultScenario)
+  const apollo = try open(() => startApolloEmulator(0, market)), verifier = try open(() => startVerifierEmulator(0, market)), enrichment = try open(() => startEnrichmentEmulator(0, market))
+  for (const { origin } of [verifier, enrichment]) {
+    const health = try caller(origin)("/health")
+    try caller(origin)("/v2/nothing", undefined, 404)
+    for (const [name, value] of [["host", "vendor.example"], ["origin", "https://vendor.example"], ["cookie", "a=b"]] as const) {
+      const reply = try raw(origin + "/health", { headers: { [name]: value } })
+      try check(() => expect(reply.status).toBe(403))
+    }
+    try check(() => expect(["verifier", "enrichment"]).toContain(health.service))
+  }
+  const match = try apolloCaller(apollo.origin)("/api/v1/people/match", { email: "avery@orbit.example" })
+  const pdl = try caller(enrichment.origin, { "x-api-key": peopleDataLabsKey })("/v5/person/enrich?email=avery%40orbit.example")
+  const hunter = try caller(verifier.origin, { "x-api-key": hunterKey })("/v2/email-finder?domain=orbit.example&first_name=Avery&last_name=Rowan")
+  const checked = try zero(verifier.origin)("avery@orbit.example")
+  try check(() => {
+    expect([pdl.data.work_email, hunter.data.email, checked.address]).toEqual([match.person.email, match.person.email, match.person.email])
+    expect(checked.status).toBe("valid")
+    expect([apollo.market, verifier.market, enrichment.market].every(row => row === market)).toBe(true)
+  })
+  for (const start of [startVerifierEmulator, startEnrichmentEmulator]) try tryPromise(() => expect(start(80)).rejects.toThrow(/port/))
+}), 60000)

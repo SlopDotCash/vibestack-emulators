@@ -22,6 +22,7 @@ import { decode, decodeComponent, encode, randomText, sha256Text, utf8 } from ".
 import { KID, publicJwk, signRs256 } from "./microsoft-graph.host.ts";
 import { graphRule, ianaZone, knownZone, occurrences, toInstant, toWall } from "./recurrence.vibe";
 import { decodeBase64, uuid as randomUUID } from "./shared.host.ts";
+import { jsonText, uriText } from "../text.host.ts";
 
 export const graphTenantId = "8f2c3a1e-5b7d-4c9a-9e6f-0a1b2c3d4e5f";
 export const graphClients = { public: "00000000-0000-4000-8000-000000000a11", confidential: "00000000-0000-4000-8000-000000000c11" } as const;
@@ -100,7 +101,7 @@ function message(fields: { folder: string; from: { name?: string; address: strin
     bodyPreview: (fields.body.contentType === "html" ? textOf(fields.body.content) : fields.body.content).slice(0, 255), importance: fields.importance ?? "normal",
     parentFolderId: folderId(fields.folder), conversationId: fields.conversationId ?? "AAQkAGI2" + randomText(16, "base64url"),
     isDeliveryReceiptRequested: false, isReadReceiptRequested: false, isRead: fields.isRead, isDraft: false,
-    webLink: `https://outlook.office365.com/owa/?ItemID=${encodeURIComponent(id)}&exvsurl=1&viewmodel=ReadMessageItem`, inferenceClassification: "focused",
+    webLink: `https://outlook.office365.com/owa/?ItemID=${uriText(id)}&exvsurl=1&viewmodel=ReadMessageItem`, inferenceClassification: "focused",
     body: fields.body, sender: recipient(fields.from), from: recipient(fields.from), toRecipients: [...fields.to], ccRecipients: [...(fields.cc ?? [])],
     bccRecipients: [...(fields.bcc ?? [])], replyTo: [], flag: { flagStatus: "notFlagged" },
   };
@@ -121,7 +122,7 @@ function event(fields: { subject: string; body?: { contentType: string; content:
     reminderMinutesBeforeStart: 15, isReminderOn: true, hasAttachments: false, subject: fields.subject,
     bodyPreview: (body.contentType === "html" ? textOf(body.content) : body.content).slice(0, 255), importance: "normal", sensitivity: "normal",
     isAllDay: fields.isAllDay ?? false, isCancelled: false, isOrganizer: true, responseRequested: true, seriesMasterId: null, showAs: "busy", type: fields.recurrence ? "seriesMaster" : "singleInstance",
-    webLink: `https://outlook.office365.com/owa/?itemid=${encodeURIComponent(id)}&exvsurl=1&path=/calendar/item`, onlineMeetingUrl: null,
+    webLink: `https://outlook.office365.com/owa/?itemid=${uriText(id)}&exvsurl=1&path=/calendar/item`, onlineMeetingUrl: null,
     isOnlineMeeting: fields.isOnlineMeeting ?? false, onlineMeetingProvider: "unknown", allowNewTimeProposals: true, isDraft: false, hideAttendees: false,
     responseStatus: { response: "organizer", time: "0001-01-01T00:00:00Z" }, body, start: fields.start, end: fields.end,
     location: { displayName: fields.location ?? "", locationType: "default", uniqueIdType: "unknown", address: {}, coordinates: {} },
@@ -249,8 +250,8 @@ function idToken(origin: string, clientId: string, scopes: readonly string[], no
     preferred_username: USER.userPrincipalName, sub: sha256Text(`${USER.id}:${clientId}`, "base64url").slice(0, 43),
     tid: graphTenantId, ver: "2.0", ...(scopes.includes("email") ? { email: USER.mail } : {}), ...(nonce ? { nonce } : {}),
   };
-  const head = encode(JSON.stringify({ typ: "JWT", alg: "RS256", kid: KID }), "base64url");
-  const body = encode(JSON.stringify(claims), "base64url");
+  const head = encode(jsonText({ typ: "JWT", alg: "RS256", kid: KID }), "base64url");
+  const body = encode(jsonText(claims), "base64url");
   return `${head}.${body}.${signRs256(`${head}.${body}`)}`;
 }
 
@@ -343,7 +344,7 @@ function token(req: ParsedRequest, res: ServerResponse, state: GraphEmulatorStat
   const grant = asString(p.grant_type);
   const requestId = asString(req.headers["client-request-id"]);
   const granted = (body: Record<string, unknown>) => sendJson(res, 200, p.client_info === "1"
-    ? { ...body, client_info: encode(JSON.stringify({ uid: USER.id, utid: graphTenantId }), "base64url") } : body,
+    ? { ...body, client_info: encode(jsonText({ uid: USER.id, utid: graphTenantId }), "base64url") } : body,
   { "cache-control": "no-store", ...(requestId && req.headers["return-client-request-id"] === "true" ? { "client-request-id": requestId } : {}) });
   if (grant === "authorization_code") {
     const value = asString(p.code);
@@ -534,7 +535,7 @@ const deliver = (state: GraphEmulatorState, item: Item, attachments: readonly At
   if (attachments.length) state.attachments[item.id] = attachments.map((a) => ({ ...a, id: "AAMkAGI2AAABEgAQ" + randomText(24, "base64url") }));
   touch(state, item);
 };
-const deltaToken = (parts: readonly unknown[]) => encode(JSON.stringify(parts), "base64url");
+const deltaToken = (parts: readonly unknown[]) => encode(jsonText(parts), "base64url");
 const deltaParts = (raw: string): unknown[] | undefined => {
   try {
     const value: unknown = JSON.parse(decode(raw, "base64url"));
@@ -719,7 +720,7 @@ export async function createMicrosoftGraphEmulator(options: EmulatorOptions = {}
           const entries = [...changed.map((m) => selectFields(m, select, textBody)), ...[...gone].map((gid) => ({ "@odata.type": "#microsoft.graph.message", id: gid, "@removed": { reason: "deleted" } }))];
           const size = Math.min(1000, Math.max(1, Number(/odata\.maxpagesize\s*=\s*(\d{1,4})/i.exec(prefer)?.[1] ?? 10)));
           const more = start + size < entries.length;
-          const link = new URL(`/v1.0/me/mailFolders/${encodeURIComponent(id ?? "")}/messages/delta`, origin);
+          const link = new URL(`/v1.0/me/mailFolders/${uriText(id ?? "")}/messages/delta`, origin);
           if (select) link.searchParams.set("$select", select.join(","));
           link.searchParams.set(more ? "$skiptoken" : "$deltatoken", deltaToken(more ? [fid, from, start + size, until] : [fid, until]));
           return sendJson(res, 200, { "@odata.context": `${origin}/v1.0/$metadata#Collection(message)`, value: entries.slice(start, start + size),

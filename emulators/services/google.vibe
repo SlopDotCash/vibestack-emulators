@@ -80,6 +80,7 @@ import { Base64Url, Hex } from "effect/encoding";
 import { decodeBase64, decodeBase64Text, rsaKeyPair, signRsaSha256, verifyRsaSha256 } from "./google.host.ts";
 import { digest, sha256 } from "./shared.host.ts";
 import { FCM_TEST_ACCOUNT, JWT_BEARER, MAX_SERVICE_ACCOUNT_KEYS, SERVICE_ACCOUNT_EMAIL, SERVICE_TOKEN_LIFETIME, TOKEN_AUDIENCES, fcmTestAccount, generatedServiceAccount, mintServiceAccountToken, serviceAccountFile, verifyAssertion, type ServiceAccountKey, type ServiceAccountToken } from "./google-service-account.vibe";
+import { jsonText } from "../text.host.ts";
 
 export type { GoogleEmailMessage, GoogleMessageAttachment, GoogleMessageSuspicion } from "./google-mime.vibe";
 
@@ -551,7 +552,7 @@ function googleSigningKey() {
 
 function signJwt(claims: Record<string, unknown>): string {
   const { privateKey, jwk } = googleSigningKey();
-  const input = [{ alg: "RS256", kid: jwk.kid, typ: "JWT" }, claims].map((part) => Base64Url.encode(JSON.stringify(part))).join(".");
+  const input = [{ alg: "RS256", kid: jwk.kid, typ: "JWT" }, claims].map((part) => Base64Url.encode(jsonText(part))).join(".");
   return `${input}.${Base64Url.encode(signRsaSha256(utf8.encode(input), privateKey))}`;
 }
 

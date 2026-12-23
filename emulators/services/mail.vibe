@@ -2,6 +2,7 @@ import type { ServerResponse } from "node:http";
 import { asRecord, asString, escapeHtml, sendJson, type EmulatorContext, type ParsedRequest } from "vibestack/emulate";
 import { encode, hmacSha256, postStatus } from "./mail.host.ts";
 import { uuid } from "./shared.host.ts";
+import { jsonText } from "../text.host.ts";
 
 export interface Delivery {
   readonly event: string;
@@ -153,7 +154,7 @@ function evaluate(nodes: readonly Node[], scopes: readonly unknown[], escape: bo
     if (typeof node === "string") return node;
     if ("variable" in node) {
       const value = lookup(scopes, node.variable);
-      const text = value === undefined || value === null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value as string | number | boolean);
+      const text = value === undefined || value === null ? "" : typeof value === "object" ? jsonText(value) : String(value as string | number | boolean);
       return escape && !node.raw ? escapeHtml(text) : text;
     }
     const value = lookup(scopes, node.name);

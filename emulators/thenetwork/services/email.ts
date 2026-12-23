@@ -1,7 +1,10 @@
 import { CORS_HEADERS } from "vibestack/emulate";
 import { jsonResponse, parseJsonBody, sha256Hex, strField, type ServiceContext, type ServiceResult } from "../http-helpers.ts";
-import type { EmailDomainState, EmailMessageRecord, MockSessionState } from "../state.ts";
+import { bareAddress, inboundMailHeaders, messageIdFor, resendReceivedSummary } from "../primitives/inbound-mail.ts";
+import type { EmailDomainState, EmailMessageRecord, MockServiceName, MockSessionState } from "../state.ts";
+import type { WorldEmailOutcome } from "../world/index.ts";
 import { onCitizenOutboundTouch, resolveCitizen } from "./citizens.ts";
+import { dispatchInboundMail, recordInboundMail, toInboundMail } from "./inbound-mail.ts";
 
 const EMAIL_RATE_LIMIT = { limit: 150, windowMs: 60_000 };
 
@@ -35,6 +38,10 @@ function agentMailMessageBelongsToInbox(msg: EmailMessageRecord, inboxId: string
   return msg.to.some((recipient) => canonicalAgentMailInboxId(recipient) === canonical);
 }
 
+function isAgentMailMessage(msg: EmailMessageRecord): boolean {
+  return msg.provider === "agentmail" || (msg.direction === "inbound" && Boolean(msg.inboxId));
+}
+
 function isInvalidAgentMailInboxId(inboxId: string): boolean {
   const trimmed = inboxId.trim();
   if (!trimmed) return true;
@@ -44,8 +51,20 @@ function isInvalidAgentMailInboxId(inboxId: string): boolean {
 }
 
 function extractDomain(email: string): string {
-  const at = email.lastIndexOf("@");
-  return at >= 0 ? email.slice(at + 1).toLowerCase().trim() : "ntwrk.party";
+  return bareAddress(email).split("@")[1] || "ntwrk.party";
+}
+
+function sentHeader(body: Record<string, unknown>, name: string): string {
+  const personalizations = Array.isArray(body.personalizations) ? (body.personalizations as Array<Record<string, unknown>>) : [];
+  for (const source of [body.headers, body.Headers, personalizations[0]?.headers]) {
+    if (!source || typeof source !== "object") continue;
+    const pairs = Array.isArray(source)
+      ? (source as Array<Record<string, unknown>>).map((h) => [h.Name ?? h.name, h.Value ?? h.value] as const)
+      : Object.entries(source);
+    const value = pairs.find(([key]) => typeof key === "string" && key.toLowerCase() === name)?.[1];
+    if (typeof value === "string") return value.trim();
+  }
+  return "";
 }
 
 function getOrCreateDomain(ctx: ServiceContext, domain: string): EmailDomainState {
@@ -73,6 +92,62 @@ function updateReputation(domain: EmailDomainState): void {
   domain.reputationScore = Math.max(0, Math.min(100, Math.round(100 - penalty)));
 }
 
+export interface StormVerdict {
+  readonly outcome?: "hard_bounce" | "spam_complaint";
+  readonly ruleId?: string;
+}
+
+export function bounceStormVerdict(
+  ctx: ServiceContext,
+  service: MockServiceName,
+  path: string,
+  messageId: string,
+  recipient: string,
+): StormVerdict {
+  const nowMs = ctx.registry.clock.now();
+  const storm =
+    ctx.chaos.domainFaultOf(service, path, nowMs, "email_bounce_storm", ctx.state.sessionId) ??
+    ctx.chaos.domainFaultOf("resend", path, nowMs, "email_bounce_storm", ctx.state.sessionId);
+  if (!storm) return {};
+  const rng = ctx.registry.forkRng(ctx.state, "bounce_storm", messageId, recipient);
+  const ruleId = storm.rule.id;
+  if (rng.bool(storm.fault.hardBounceRate)) return { outcome: "hard_bounce", ruleId };
+  if (rng.bool(storm.fault.spamComplaintRate)) return { outcome: "spam_complaint", ruleId };
+  return { ruleId };
+}
+
+export function countWorldSend(ctx: ServiceContext, from: string): void {
+  getOrCreateDomain(ctx, extractDomain(from)).sentCount += 1;
+}
+
+export function applyWorldEmailOutcome(ctx: ServiceContext, event: WorldEmailOutcome): void {
+  if (event.provider === "work_comms" || event.outcome === "delayed") return;
+  const domain = getOrCreateDomain(ctx, extractDomain(event.from));
+  const msg = ctx.state.emailMessages.get(event.emailId);
+  const settle = (status: EmailMessageRecord["status"], bounceType?: EmailMessageRecord["bounceType"]) => {
+    if (!msg) return;
+    msg.status = status;
+    if (bounceType) msg.bounceType = bounceType;
+    else delete msg.bounceType;
+  };
+  if (event.outcome === "delivered") {
+    domain.deliveredCount += 1;
+    settle("delivered");
+  } else if (event.outcome === "soft_bounce") {
+    settle("soft_bounced", "soft");
+  } else if (event.outcome === "complained") {
+    domain.complaintCount += 1;
+    settle("complained");
+  } else if (event.outcome === "unsubscribed") {
+    domain.unsubscribeCount += 1;
+    settle("unsubscribed");
+  } else {
+    domain.bouncedCount += 1;
+    settle("bounced", event.outcome === "expired" ? "soft" : "hard");
+  }
+  updateReputation(domain);
+}
+
 async function processEmailOutcome(
   ctx: ServiceContext,
   msg: EmailMessageRecord,
@@ -92,12 +167,15 @@ async function processEmailOutcome(
     ? onCitizenOutboundTouch(ctx, {
         surface: "email",
         citizen,
-        senderEmail: msg.from,
+        senderEmail: bareAddress(msg.from),
         subject: msg.subject,
         text: msg.text,
         html: msg.html,
         emailProvider: msg.provider,
         emailId: msg.id,
+        threadId: msg.threadId,
+        references: [...(msg.references ?? []), ...(msg.messageId ? [msg.messageId] : [])],
+        account: bareAddress(msg.from),
       })
     : undefined;
 
@@ -111,6 +189,7 @@ async function processEmailOutcome(
   const complaintProb = storm ? storm.fault.spamComplaintRate : 0.001;
 
   const events: string[] = [];
+  let asksToStop = false;
   if (touchRes?.immediateEmailOutcome === "hard_bounce") {
     msg.status = "bounced";
     msg.bounceType = "hard";
@@ -159,6 +238,7 @@ async function processEmailOutcome(
     msg.status = "unsubscribed";
     domain.deliveredCount += 1;
     domain.unsubscribeCount += 1;
+    asksToStop = msg.provider === "resend";
     events.push("email.delivered", "email.unsubscribed");
   } else {
     msg.status = "delivered";
@@ -184,6 +264,7 @@ async function processEmailOutcome(
 
   if (hookService) {
     for (const evType of events) {
+      if (hookService === "resend" && evType === "email.unsubscribed") continue;
       const postmarkRecordType =
         evType === "email.delivered"
           ? "Delivery"
@@ -273,6 +354,20 @@ async function processEmailOutcome(
       for (const r of results) webhookIds.push(r.deliveryId);
     }
   }
+  if (asksToStop) {
+    const reply = recordInboundMail(ctx, {
+      provider: "resend",
+      fromEmail: bareAddress(primaryTo),
+      fromName: bareAddress(primaryTo),
+      to: bareAddress(msg.from),
+      subject: `Re: ${msg.subject}`,
+      text: "Please unsubscribe me and remove my address.",
+      sentId: msg.id,
+      ...(msg.threadId ? { threadId: msg.threadId } : {}),
+      references: [...(msg.references ?? []), ...(msg.messageId ? [msg.messageId] : [])],
+    });
+    for (const r of await dispatchInboundMail(ctx, reply)) webhookIds.push(r.deliveryId);
+  }
 
   return { webhookIds, chaosRuleId: storm?.rule.id };
 }
@@ -356,6 +451,35 @@ export async function handleEmailRequest(
 
   if (req.method === "GET") {
     if (provider === "resend") {
+      const receivedMatch = /^\/emails\/receiving(?:\/([^/]+))?$/.exec(subPath);
+      if (receivedMatch) {
+        const id = receivedMatch[1] ? decodeURIComponent(receivedMatch[1]) : undefined;
+        const received = [...ctx.state.emailMessages.values()].filter(
+          (m) => m.direction === "inbound" && (id ? m.id === id : m.provider === "resend"),
+        );
+        const mail = received[0];
+        if (id && !mail) {
+          return { service: "resend", response: jsonResponse({ statusCode: 404, name: "not_found", message: "Email not found" }, 404, headers), rateLimit: rateMeta };
+        }
+        const describe = (m: EmailMessageRecord) => ({ id: m.id, ...resendReceivedSummary(toInboundMail(m)), reply_to: [] });
+        return {
+          service: "resend",
+          response: jsonResponse(
+            id && mail
+              ? {
+                  object: "email",
+                  ...describe(mail),
+                  html: mail.html ?? null,
+                  text: mail.text,
+                  headers: inboundMailHeaders(toInboundMail(mail)),
+                }
+              : { object: "list", has_more: false, data: received.reverse().map(describe) },
+            200,
+            headers,
+          ),
+          rateLimit: rateMeta,
+        };
+      }
       const getMatch = /^\/emails\/([^/]+)$/.exec(subPath);
       if (getMatch) {
         const id = decodeURIComponent(getMatch[1]!);
@@ -377,7 +501,7 @@ export async function handleEmailRequest(
               subject: msg.subject,
               text: msg.text,
               html: msg.html ?? null,
-              last_event: msg.status,
+              last_event: msg.status === "unsubscribed" ? "delivered" : msg.status,
               created_at: new Date(msg.createdAtMs).toISOString(),
             },
             200,
@@ -428,11 +552,11 @@ export async function handleEmailRequest(
           };
         }
         const msgs = [...ctx.state.emailMessages.values()].filter(
-          (m) => m.provider === "agentmail" && agentMailMessageBelongsToInbox(m, inboxId),
+          (m) => isAgentMailMessage(m) && agentMailMessageBelongsToInbox(m, inboxId),
         );
         const byThread = new Map<string, EmailMessageRecord[]>();
         for (const m of msgs) {
-          const tid = m.inReplyTo ?? m.id;
+          const tid = m.threadId ?? m.inReplyTo ?? m.id;
           const list = byThread.get(tid) ?? [];
           list.push(m);
           byThread.set(tid, list);
@@ -461,10 +585,10 @@ export async function handleEmailRequest(
           };
         }
         const messages = [...ctx.state.emailMessages.values()]
-          .filter((m) => m.provider === "agentmail" && agentMailMessageBelongsToInbox(m, inboxId))
+          .filter((m) => isAgentMailMessage(m) && agentMailMessageBelongsToInbox(m, inboxId))
           .map((m) => ({
             message_id: m.id,
-            thread_id: m.inReplyTo ?? `thr_${m.id}`,
+            thread_id: m.threadId ?? m.inReplyTo ?? `thr_${m.id}`,
             inbox_id: m.inboxId ?? inboxId,
             from: m.from,
             to: m.to,
@@ -592,6 +716,7 @@ export async function handleEmailRequest(
   let html: string | undefined;
   let inboxId: string | undefined;
   let inReplyTo: string | undefined;
+  let parent: EmailMessageRecord | undefined;
 
   if (provider === "resend" && subPath === "/emails") {
     from = strField(body, "from", "ops@ntwrk.party");
@@ -638,7 +763,7 @@ export async function handleEmailRequest(
     from = inboxId.includes("@") ? inboxId : `${inboxId}@agentmail.to`;
     if (amReplyMatch) {
       const parentId = decodeURIComponent(amReplyMatch[2]!);
-      const parent = ctx.state.emailMessages.get(parentId);
+      parent = ctx.state.emailMessages.get(parentId);
       inReplyTo = parent?.inReplyTo ?? parentId;
       const toRaw = body.to;
       to = Array.isArray(toRaw)
@@ -672,7 +797,12 @@ export async function handleEmailRequest(
   }
 
   const id = ctx.registry.nextId(ctx.state, provider.slice(0, 2));
-  const threadId = inReplyTo ?? ctx.registry.nextId(ctx.state, "thr");
+  const newThreadId = inReplyTo ?? ctx.registry.nextId(ctx.state, "thr");
+  const parentMessageId = sentHeader(body, "in-reply-to");
+  if (parentMessageId) parent ??= [...ctx.state.emailMessages.values()].find((m) => m.messageId === parentMessageId);
+  const threadId = parent?.threadId ?? (provider === "agentmail" ? newThreadId : id);
+  const references = [...(parent?.references ?? []), ...(parent?.messageId ? [parent.messageId] : [])];
+  const messageId = messageIdFor(id, from);
   const msg: EmailMessageRecord = {
     id,
     provider,
@@ -683,6 +813,9 @@ export async function handleEmailRequest(
     html,
     ...(inboxId ? { inboxId } : {}),
     ...(inReplyTo ? { inReplyTo } : {}),
+    threadId,
+    messageId,
+    ...(references.length > 0 ? { references } : {}),
     idempotencyKey,
     status: "sent",
     opened: false,
@@ -692,20 +825,30 @@ export async function handleEmailRequest(
   ctx.state.emailMessages.set(id, msg);
 
   let livingWorldMatched = false;
+  let stormRuleId: string | undefined;
   if (ctx.state.livingWorld.isEnabled()) {
     const campaignId = strField(body, "campaignId") || undefined;
     for (const recipient of to) {
+      const storm = bounceStormVerdict(ctx, provider, path, id, recipient);
       const stim = ctx.state.livingWorld.onEmailSent({
+        ...(storm.outcome ? { outcome: storm.outcome } : {}),
+        threadId,
+        messageId,
+        references,
+        account: bareAddress(from),
         provider,
-        to: recipient,
-        from,
+        to: bareAddress(recipient),
+        from: bareAddress(from),
         subject,
         text: text || html || subject,
         emailId: id,
         campaignId,
         nowMs,
       });
-      if (stim.matched) livingWorldMatched = true;
+      if (!stim.matched) continue;
+      livingWorldMatched = true;
+      stormRuleId ??= storm.ruleId;
+      countWorldSend(ctx, from);
     }
     ctx.state.gmailWeb.rows.push({
       id: ctx.registry.nextId(ctx.state, "gmr"),
@@ -714,14 +857,17 @@ export async function handleEmailRequest(
       fromName: from,
       subject,
       snippet: (text || html || "").slice(0, 140),
-      threadId: id,
+      threadId,
+      account: bareAddress(from),
+      messageId,
+      ...(references.length > 0 ? { inReplyTo: references.at(-1), references } : {}),
       receivedLabel: new Date(nowMs).toUTCString(),
       createdAtMs: nowMs,
     });
   }
 
   const outcome = livingWorldMatched
-    ? { webhookIds: [] as string[], chaosRuleId: undefined as string | undefined }
+    ? { webhookIds: [] as string[], chaosRuleId: stormRuleId }
     : await processEmailOutcome(ctx, msg, path);
 
   let status = 200;

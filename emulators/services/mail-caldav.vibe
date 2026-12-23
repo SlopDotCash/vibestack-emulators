@@ -4,6 +4,7 @@ import { calendarObject, crlf, LIMITS, signIn, type Calendar, type CalendarObjec
 import { byteLength, decode, utf8 } from "./mail.host.ts";
 import { decoded, now } from "./mail.vibe";
 import { icalDate, icalRule, icalUtc, icalWall, ianaZone, LAST, occurrences, toInstant } from "./recurrence.vibe";
+import { uriText } from "../text.host.ts";
 
 interface XmlNode {
   ns: string;
@@ -358,8 +359,8 @@ export function handleCalDav(req: ParsedRequest, res: ServerResponse, spaces: Na
   const addr = user.address;
   const principal = `/dav/principals/${addr}/`;
   const home = `/dav/calendars/${addr}/`;
-  const calendarHref = (c: Calendar) => `${home}${encodeURIComponent(c.id)}/`;
-  const objectHref = (c: Calendar, o: CalendarObject) => `${calendarHref(c)}${encodeURIComponent(o.name)}`;
+  const calendarHref = (c: Calendar) => `${home}${uriText(c.id)}/`;
+  const objectHref = (c: Calendar, o: CalendarObject) => `${calendarHref(c)}${uriText(o.name)}`;
   const common = (extra: [string, string][]) => new Map<string, string>([[key(D, "current-user-principal"), `<d:href>${escapeXml(principal)}</d:href>`],
     [key(D, "owner"), `<d:href>${escapeXml(principal)}</d:href>`], ...extra]);
   const calendarProps = (c: Calendar) => common([[key(D, "resourcetype"), "<d:collection/><c:calendar/>"], [key(D, "displayname"), escapeXml(c.name)],
@@ -439,7 +440,7 @@ export function handleCalDav(req: ParsedRequest, res: ServerResponse, spaces: Na
     }
     const name = descendants(body, "displayname")[0]?.text.trim();
     user.calendars.push({ id: calendarId ?? "calendar", name: name || (calendarId ?? "Calendar"), color: "#FF9500FF", rev: 0, objects: [], removed: [] });
-    send(201, "", "text/plain; charset=utf-8", { location: `${home}${encodeURIComponent(calendarId ?? "")}/` });
+    send(201, "", "text/plain; charset=utf-8", { location: `${home}${uriText(calendarId ?? "")}/` });
     return true;
   }
   if (!calendar) {
@@ -511,7 +512,7 @@ export function handleCalDav(req: ParsedRequest, res: ServerResponse, spaces: Na
       const rows = descendants(body, "href").map((h) => {
         const href = h.text.trim();
         const name = decoded(href.split("/").filter(Boolean).at(-1) ?? "");
-        const found = name === undefined ? undefined : calendar.objects.find((o) => o.name === name && href.includes(encodeURIComponent(calendar.id)));
+        const found = name === undefined ? undefined : calendar.objects.find((o) => o.name === name && href.includes(uriText(calendar.id)));
         return found ? objectRow(found) : `<d:response><d:href>${escapeXml(href)}</d:href><d:status>HTTP/1.1 404 Not Found</d:status></d:response>`;
       });
       if (rows.includes(undefined)) tooMany();
@@ -528,7 +529,7 @@ export function handleCalDav(req: ParsedRequest, res: ServerResponse, spaces: Na
       }
       const changed = calendar.objects.filter((o) => token === "" || o.rev > since).map(objectRow);
       const removed = token === "" ? [] : calendar.removed.filter((r) => r.rev > since && !calendar.objects.some((o) => o.name === r.name))
-        .map((r) => `<d:response><d:href>${escapeXml(`${calendarHref(calendar)}${encodeURIComponent(r.name)}`)}</d:href><d:status>HTTP/1.1 404 Not Found</d:status></d:response>`);
+        .map((r) => `<d:response><d:href>${escapeXml(`${calendarHref(calendar)}${uriText(r.name)}`)}</d:href><d:status>HTTP/1.1 404 Not Found</d:status></d:response>`);
       if (changed.includes(undefined)) {
         tooMany();
         return true;

@@ -1,10 +1,12 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { researchTransport } from "../emulators/gtm/fixtures/research.vibe";
 import { gtmServiceNames, startGtmService } from "../emulators/gtm/service.vibe";
 import { boardParity, replayBoard, validateBoardReplay } from "../qa/board-parity.mjs";
 import { anonymousReads } from "../qa/anonymous-reads.mjs";
-import { checkContract, providerProbes } from "../qa/gtm-contracts.mjs";
+import { closure } from "../qa/compile.mjs";
+import { checkContract, marketProbes, providerProbes } from "../qa/gtm-contracts.mjs";
 
 // spec/index.md, "Story: Find and select"
 test("replays three public board shapes and refuses unreviewed inputs before any capture", async () => {
@@ -24,7 +26,9 @@ test("replays three public board shapes and refuses unreviewed inputs before any
 
 // spec/index.md, "Story: Enter a simulation / Only this machine reaches a site, by a loopback name or a hostname the catalog lists"
 test("each GTM service satisfies its loopback contract including refused operations", async () => {
-  expect(Object.keys(providerProbes).sort()).toEqual([...gtmServiceNames].sort());
+  expect(Object.keys(providerProbes).sort()).toEqual(["apollo", "boards", "community", "engagement", "instantly", "mail", "marketing",
+    "outreach", "page-reels", "pinterest", "professional", "social", "threads"]);
+  expect([...Object.keys(providerProbes), ...Object.keys(marketProbes)].sort()).toEqual([...gtmServiceNames].sort());
   const root = new URL("../", import.meta.url);
   const read = path => JSON.parse(readFileSync(new URL(path, root), "utf8"));
   const kit = read("qa/gtm-kit.json");
@@ -38,6 +42,11 @@ test("each GTM service satisfies its loopback contract including refused operati
     const declaration = file.slice(0, -4) + ".d.mts";
     if (existsSync(new URL(declaration, root))) expect(files.has(declaration), declaration).toBe(true);
   }
+  const repo = fileURLToPath(root);
+  expect(closure(repo, [...files]).filter(file => !files.has(file))).toEqual([]);
+  expect(globSync("emulators/gtm/**/*.*", { cwd: repo }).filter(file => !files.has(file))).toEqual([]);
+  const newer = /\b(?:Map|Object)\.groupBy\b|\bwithResolvers\b/;
+  expect([...files].filter(file => /\.(?:ts|vibe)$/.test(file) && newer.test(readFileSync(new URL(file, root), "utf8")))).toEqual([]);
   for (const name of gtmServiceNames) {
     const server = await startGtmService(name);
     try {
@@ -49,7 +58,19 @@ test("each GTM service satisfies its loopback contract including refused operati
       await server.close();
     }
   }
-}, 30000);
+}, 60000);
+
+// spec/index.md, "Story: Find and select"
+test("a registry entry lists the files of its own service and no launcher or neighbour", () => {
+  const { entries } = JSON.parse(readFileSync(new URL("../emulators/manifest.json", import.meta.url), "utf8"));
+  const listing = file => entries.filter(entry => entry.files.includes(file)).map(entry => entry.service);
+  expect(listing("emulators/services/stripe.vibe")).toEqual(["stripe"]);
+  expect(listing("emulators/gtm/api/smartlead-emulator.vibe")).toEqual(["smartlead"]);
+  for (const launcher of ["emulators/providers.vibe", "emulators/gtm/service.vibe"]) expect(listing(launcher)).toEqual([]);
+  const hashes = Map.groupBy(entries, entry => entry.contractHash);
+  for (const group of hashes.values()) expect(new Set(group.map(entry => entry.files.join())).size).toBe(1);
+  expect(Math.max(...[...hashes.values()].map(group => group.length))).toBeLessThan(10);
+});
 
 // spec/index.md, "Story: Find and select"
 test("research responses complete only after the entire body arrives", async () => {

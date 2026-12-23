@@ -1,5 +1,6 @@
 import { createTrafficRecorder } from "./gtm-traffic.mjs";
 import { readSocialReceipt, startSocialReplay } from "./gtm-social.mjs";
+import { marketProbes } from "./gtm-market.mjs";
 import { verifyRequestLog } from "./request-log.mjs";
 import { referenceCapture } from "../emulators/gtm/web/lab-reference.vibe";
 import { icon as labIcon, labIconPaths } from "../emulators/gtm/web/lab-icons.vibe";
@@ -13,7 +14,7 @@ import { request as httpRequest } from "node:http";
 import { listenFixture } from "../emulators/data/fixture-server.vibe";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { gtmServiceNames, startGtmService, startGtmSuite } from "../emulators/gtm/service.vibe";
+import { gtmHealthPath, gtmServiceNames, startGtmService, startGtmSuite } from "../emulators/gtm/service.vibe";
 import { linkedinExample, pinsExample, reelExample, socialExamples, threadsExample, xVideoExample } from "../emulators/gtm/api/social-fixtures.vibe";
 import { apolloApiKey, apolloFilters, searchQuery } from "../emulators/gtm/api/apollo-query.vibe";
 import { markers } from "../emulators/data/markers.vibe";
@@ -447,13 +448,13 @@ async function mail({ as }, service) {
   assert.equal(Buffer.from(stop.payload.body.data, "base64url").toString(), "STOP");
 }
 
-async function marketing({ html, state }) {
+async function marketing({ api, html, state }) {
   const path = "/action/email/message";
   const binding = escapeHtml('spec/index.md, "Story: Participate on a site"');
   assert.ok((await html(path)).includes('data-story="' + binding + '" data-quint="participate"'));
   const action = {
     productId: "demo", accountId: "operator", id: "first", target: "operator@studio.example",
-    subject: "Workshop", body: "Would you like a local preview?", amountCents: "0", scenario: "stop",
+    subject: "Workshop", body: "Would you like a local preview?", amountCents: "0",
   };
   await assert.rejects(html("https://outside.invalid/"), assert.AssertionError);
   const desk = await html("/");
@@ -461,9 +462,14 @@ async function marketing({ html, state }) {
   for (const kind of ["Send message", "Search", "Run test ad"]) assert.match(desk, new RegExp(`<nav class="tiles" aria-label="${kind}">`));
   assert.match(await html(path, { ...form(action), headers: { origin: "https://outside.invalid" } }, 403), /Local requests only/);
   assert.equal((await state()).deliveries, 0);
+  await html(path, form({ ...action, scenario: "stop" }), 400);
+  await api("/__control/outcomes", send({ id: action.id, outcome: "stop" }));
   assert.match(await html(path, form(action)), /data-state="confirmed"/);
   assert.match(await html(path, form(action)), /data-replayed="true"/);
-  assert.match(await html("/inbox"), /STOP\. Please unsubscribe/);
+  assert.equal((await state()).replies, 0);
+  assert.doesNotMatch(await html("/inbox"), /STOP/);
+  await api("/__control/clock", send({ advance_ms: 7200000 }));
+  assert.match(await html("/inbox"), /STOP/);
   assert.match(await html(path, form({ ...action, id: "later" }), 403), /Recipient unsubscribed/);
   const result = await state();
   assert.equal(result.deliveries, 1);
@@ -656,7 +662,8 @@ async function xReads(x, accountId, latest) {
   const negated = await x("/2/tweets/search/recent?query=-bakery", {}, 400);
   assert.match(negated.errors[0].message, /non-negation term/);
   const day = 86_400_000;
-  const since = time => "/2/tweets/search/recent?query=bakery&start_time=" + new Date(Date.now() - time).toISOString();
+  const [newest] = (await x("/2/tweets?ids=1860000000000000105&tweet.fields=created_at")).data;
+  const since = time => "/2/tweets/search/recent?query=bakery&start_time=" + new Date(Date.parse(newest.created_at) + 4 * day / 24 - time).toISOString();
   assert.equal((await x(since(6 * day))).meta.result_count, 3);
   assert.match((await x(since(8 * day), {}, 400)).errors[0].message, /'start_time' must be on or after/);
   assert.equal((await x("/2/tweets/search/recent?query=bakery&since_id=1860000000000000101")).meta.result_count, 2);
@@ -1211,11 +1218,14 @@ async function clientHelpers() {
 async function consumerSuite() {
   const kit = JSON.parse(readFileSync(new URL("./gtm-kit.json", import.meta.url), "utf8"));
   assert.deepEqual(Object.keys(kit.services).sort(), [...gtmServiceNames].sort());
+  const alone = ["blooio", "google", "google-dns", "mail-server", "microsoft-graph"];
+  const paths = Object.fromEntries(gtmServiceNames.map(name => [({ pinterest: "pins" }[name] ?? name).replaceAll("-", "_"), gtmHealthPath(name)]));
   const suite = await startGtmSuite();
   const trace = createTrafficRecorder({ exporting: true });
   try {
-    assert.equal(new Set(Object.values(suite.endpoints)).size, gtmServiceNames.length);
-    for (const origin of Object.values(suite.endpoints)) assert.equal((await fetch(origin + "/health")).status, 200);
+    assert.equal(new Set(Object.values(suite.endpoints)).size, gtmServiceNames.length - alone.length);
+    assert.deepEqual([...Object.keys(suite.endpoints), ...alone.map(name => name.replaceAll("-", "_"))].sort(), Object.keys(paths).sort());
+    for (const [name, origin] of Object.entries(suite.endpoints)) assert.equal((await fetch(origin + paths[name])).status, 200, name);
     const boards = await trace.observe("boards", () => startGtmService("boards"));
     await trace.refused(boards, "ashby/missing", "/posting-api/job-board/unknown", 404);
     assert.equal(trace.examples[0].source, "probe");
@@ -1281,7 +1291,13 @@ async function outreach({ api }) {
   assert.ok((await api("/remotive/api/remote-jobs")).jobs.length);
 }
 
-const scenarios = { apollo, boards, community, engagement, instantly, outreach, mail, marketing, "page-reels": pageReels, pinterest, professional, social, threads };
+const contract = probe => ({ request }) => probe(async (path, { headers, body, method, status, format } = {}) => {
+  const encoded = body && !(body instanceof URLSearchParams);
+  const response = await request(path, { method: method ?? (body ? "POST" : "GET"), headers: { ...headers, ...(encoded && json) },
+    body: encoded ? JSON.stringify(body) : body }, status);
+  return format === "html" ? response.text() : response.json();
+});
+const scenarios = { ...Object.fromEntries(Object.entries(marketProbes).map(([name, probe]) => [name, contract(probe)])), apollo, boards, community, engagement, instantly, outreach, mail, marketing, "page-reels": pageReels, pinterest, professional, social, threads };
 
 export async function runGtmSmoke() {
   await checkFixtureListener()
@@ -1300,9 +1316,10 @@ export async function runGtmSmoke() {
     const service = await startGtmService(name);
     try {
       const local = client(service.origin);
-      const health = await local.api("/health");
+      const route = gtmHealthPath(name);
+      const health = await local.api(route);
       const identities = { marketing: "gtm-rehearsal", pinterest: "pins" };
-      assert.equal(health.service, identities[name] ?? name);
+      if (route === "/health") assert.equal(health.service, identities[name] ?? name);
       await scenarios[name](local, service);
       if (["apollo","boards","marketing"].includes(name)) await verifyRequestLog(service.origin);
       passed.push(name);

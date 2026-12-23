@@ -8,7 +8,7 @@ import { posix, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { gzipSync } from "node:zlib"
 import ts from "typescript"
-import { bareImports, compileVibe, declarations, href, rewrite, stripTypes, vendor, vendorFile } from "./compile.mjs"
+import { bareImports, compileVibe, declarations, href, resolveImport, rewrite, stripTypes, vendor, vendorFile } from "./compile.mjs"
 
 const root = resolve(import.meta.dirname, "..")
 const git = (...args) => execFileSync("git",args,{ cwd: root, maxBuffer: 16 * 1024 * 1024 })
@@ -22,8 +22,8 @@ function include(path,content) {
   files[path] = content.toString("base64")
   hashes[path] = sha(content)
 }
-const dirty = git("status","--porcelain","--","emulators/gtm","emulators/data/fixture-server.vibe","emulators/data/fixture-server.host.ts").toString()
-if (dirty) throw new Error("Commit emulators/gtm before exporting it\n" + dirty)
+const dirty = git("status","--porcelain","--","emulators/gtm","emulators/world","spec").toString()
+if (dirty) throw new Error("Commit emulators/gtm, emulators/world and spec before exporting them\n" + dirty)
 const paths = []
 for (const line of git("ls-tree","-rz",tree).toString().split("\0").filter(Boolean)) {
   const [,,path] = /^100644 blob ([0-9a-f]+)\t(.+)$/.exec(line) ?? []
@@ -40,25 +40,38 @@ for (const path of paths) {
   stubs.set("emulators/services/" + shared,"emulators/gtm/" + path)
 }
 const stubbed = new Set(stubs.values())
-const services = [...stubs.keys()]
-const sharedDirty = services.length ? git("status","--porcelain","--",...services).toString() : ""
-if (sharedDirty) throw new Error("Commit the services GTM re-exports before exporting them\n" + sharedDirty)
 const base = path => path.replace(/\.(?:vibe|ts|js|mjs)$/,"")
 const moved = new Map([...stubs].map(([source,stub]) => [base(source),stub]))
 function target(source) {
   const path = base(moved.get(base(source)) ?? source)
   if (path.startsWith("emulators/data/fixture-server.") || path === "emulators/data/fixture-server") return "api/" + posix.basename(path) + ".mjs"
-  if (!path.startsWith("emulators/gtm/")) throw new Error("GTM export imports " + source + " outside emulators/gtm")
-  return path.slice("emulators/gtm/".length) + ".mjs"
+  if (path.startsWith("emulators/gtm/")) return path.slice("emulators/gtm/".length) + ".mjs"
+  if (path.startsWith("emulators/")) return path.slice("emulators/".length) + ".mjs"
+  if (path.startsWith("gen/")) return path + ".mjs"
+  throw new Error("GTM export imports " + source + " outside emulators and gen")
 }
 const modules = new Map()
+const relativeScripts = (source,code) => ts.preProcessFile(code,true,true).importedFiles.map(({ fileName }) => fileName)
+  .filter(id => id.startsWith(".")).map(id => unstub(resolveImport(root,source,id))).filter(path => path.endsWith(".ts"))
 const unstub = path => [...stubs].find(([,stub]) => stub === path)?.[0] ?? path
 for (const [source,{ code }] of compileVibe(root,paths.filter(path => path.endsWith(".vibe")).map(path => unstub("emulators/gtm/" + path)))) {
   if (stubbed.has(source)) continue
   assert.doesNotMatch(code,/\bexport\s+default\b|\bas\s+default\b/,source)
   modules.set(source,code)
 }
-for (const path of [...paths.filter(path => path.endsWith(".ts")).map(path => unstub("emulators/gtm/" + path)),"emulators/data/fixture-server.host.ts"]) modules.set(path,stripTypes(git("show","HEAD:" + path).toString()))
+const scripts = paths.filter(path => path.endsWith(".ts")).map(path => unstub("emulators/gtm/" + path))
+for (const [source,code] of modules) scripts.push(...relativeScripts(source,code))
+while (scripts.length) {
+  const path = scripts.pop()
+  if (modules.has(path)) continue
+  const code = stripTypes(readFileSync(resolve(root,path),"utf8"))
+  modules.set(path,code)
+  scripts.push(...relativeScripts(path,code))
+}
+const outside = [...modules.keys()].filter(path => !path.startsWith("gen/"))
+const uncommitted = git("status","--porcelain","--",...outside).toString()
+if (uncommitted) throw new Error("Commit the modules GTM imports before exporting them\n" + uncommitted)
+assert.equal(new Set([...modules.keys()].map(target)).size,modules.size)
 const types = declarations(root,[...modules.keys()])
 const known = new Set([...modules.keys(),...stubbed].map(base))
 const runtime = [...new Set([...modules.values()].flatMap(bareImports))].filter(id => /^(?:effect|vibelang-runtime)(?:\/|$)/.test(id)).sort()
@@ -124,7 +137,7 @@ const out = resolve(root,"dist")
 mkdirSync(out,{recursive:true})
 const scratch = mkdtempSync(resolve(out,"gtm-smoke-"))
 const surface = {
-  "service.ts":["gtmServiceNames","startGtmService","startGtmSuite"],
+  "service.ts":["gtmHealthPath","gtmServiceNames","startGtmService","startGtmSuite"],
   "api/fixture-server.ts":["listenFixture","createLocalFixtureServer"],
   "api/apollo-query.ts":["apolloApiKey","apolloFilters","searchQuery"],
   "api/boards-feed.ts":["decodeFeed","posting"],
@@ -163,11 +176,11 @@ for (const [key,value] of Object.entries({ numberId:"0", copy:"", personIdSchema
   assert.throws(() => parse(fields,{ ...valid, [key]:value }))
 }
 assert.throws(() => parse(fields,{ ...valid, unreviewed:true }))
-const {gtmServiceNames,startGtmService,startGtmSuite} = await import(new URL("service.ts",dir).href)
+const {gtmHealthPath,gtmServiceNames,startGtmService,startGtmSuite} = await import(new URL("service.ts",dir).href)
 for (const name of gtmServiceNames) {
   const service = await startGtmService(name)
   try {
-    const response = await fetch(service.origin + "/health",{redirect:"error"})
+    const response = await fetch(service.origin + gtmHealthPath(name),{redirect:"error"})
     if (!response.ok) throw new Error("Unhealthy exported GTM service " + name)
     await response.arrayBuffer()
   } finally {
@@ -176,7 +189,8 @@ for (const name of gtmServiceNames) {
 }
 const suite = await startGtmSuite()
 try {
-  assert.equal(new Set(Object.values(suite.endpoints)).size,gtmServiceNames.length)
+  assert.equal(new Set(Object.values(suite.endpoints)).size,Object.keys(suite.endpoints).length)
+  assert.equal(suite.world.market,suite.mail.market)
   assert.equal(typeof suite.mail.seedSentDraft,"function")
   assert.equal(typeof suite.mail.seedReply,"function")
   const response = await fetch(suite.endpoints.mail + "/health",{redirect:"error"})

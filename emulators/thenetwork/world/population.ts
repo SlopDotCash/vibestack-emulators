@@ -18,6 +18,9 @@ import type {
 import {
   ALL_EXTERNAL_DISPOSITIONS,
   type ApolloEmailStatus,
+  type DispositionWeights,
+  type ReportedApolloEmailStatus,
+  type WorldSocialPost,
   type LovePlatformId,
   type ExternalDisposition,
   type ExternalWorldPerson,
@@ -168,6 +171,35 @@ const TITLES_POOL = [
   "General Manager",
 ] as const;
 
+export const DEFAULT_DISPOSITION_WEIGHTS: DispositionWeights = {
+  silent_ignorer: 38,
+  ghost_after_turn_1: 13,
+  warm_skeptic_objector: 11,
+  enthusiastic_converter: 10,
+  polite_refusal_stop: 9,
+  hard_bounce_invalid: 7,
+  soft_bounce_temp: 5,
+  hostile_spam_reporter: 4,
+  already_member_dedup: 3,
+};
+
+const REFERRAL_PEER_DISPOSITIONS: readonly ExternalDisposition[] = [
+  "enthusiastic_converter",
+  "warm_skeptic_objector",
+  "ghost_after_turn_1",
+  "silent_ignorer",
+  "soft_bounce_temp",
+];
+
+function drawReportedEmailStatus(actual: ApolloEmailStatus, rng: Rng): ReportedApolloEmailStatus {
+  if (actual === "role" || actual === "unverified" || actual === "personal") return "unverified";
+  return rng.weighted<ReportedApolloEmailStatus>(
+    actual === "hard_bounce"
+      ? [["verified", 5], ["unverified", 3], ["extrapolated", 2]]
+      : [["verified", 88], ["unverified", 7], ["extrapolated", 5]],
+  );
+}
+
 const LOVE_APPS_ROTATION: readonly LovePlatformId[] = ["hinge", "bumble", "tinder", "bumble-bff"];
 
 function computeBirthKey(ageYears: number, startMs: number, rng: Rng): number {
@@ -247,7 +279,6 @@ function dispositionDefaults(
   neighborhood: string,
   company: { name: string; domain: string; industry: string; employees: number },
   baseEmail: string,
-  handle: string,
   rng: Rng,
 ): {
   age: number;
@@ -376,10 +407,10 @@ function dispositionDefaults(
     case "hard_bounce_invalid":
       return {
         age: rng.int(25, 42),
-        email: `${handle}@former-invalid.example`,
+        email: baseEmail,
         emailStatus: "hard_bounce",
-        title: "Former Product Lead",
-        headline: `Previously at ${company.name}`,
+        title: rng.pick(TITLES_POOL),
+        headline: `Works at ${company.name}`,
         isHighSchoolMinor: false,
         primaryApp: "career",
         skepticism: 0.4,
@@ -615,8 +646,8 @@ export interface BuildExternalPopulationOptions {
   readonly seed?: number;
   readonly startMs?: number;
   readonly cities?: readonly SeedCity[];
-  /** Number of extra enthusiastic converters per city (also backs each VIP's referralPool). Default: 4. */
-  readonly extraConvertersPerCity?: number;
+  readonly extraPeoplePerCity?: number;
+  readonly weights?: DispositionWeights;
 }
 
 export function buildExternalWorldPopulation(
@@ -626,7 +657,12 @@ export function buildExternalWorldPopulation(
   const startMs = opts.startMs ?? Date.UTC(2026, 10, 1, 14, 0, 0);
   const cities: readonly SeedCity[] =
     opts.cities && opts.cities.length > 0 ? [...new Set(opts.cities)] : ALL_WORLD_CITIES;
-  const extraConvertersPerCity = Math.max(3, opts.extraConvertersPerCity ?? 4);
+  const extraPeoplePerCity = Math.max(3, opts.extraPeoplePerCity ?? 4);
+  const drawable = Object.keys(DEFAULT_DISPOSITION_WEIGHTS) as ExternalDisposition[];
+  const requested = drawable.map((d) => [d, Math.max(0, opts.weights?.[d] ?? 0)] as const);
+  const weights = requested.some(([, w]) => w > 0)
+    ? requested
+    : drawable.map((d) => [d, DEFAULT_DISPOSITION_WEIGHTS[d] ?? 0] as const);
 
   const rootRng = new Rng(hash32("living-external-world-pop", seed, startMs));
   const people: ExternalWorldPerson[] = [];
@@ -642,36 +678,36 @@ export function buildExternalWorldPopulation(
   const byApolloId = new Map<string, ExternalWorldPerson>();
   const byVenueId = new Map<string, ExternalWorldPerson>();
 
-  let globalSeq = 0;
+  const usedNames = new Set<string>();
 
   for (const city of cities) {
     const meta = CITY_META[city];
-    const cityDispositions: ExternalDisposition[] = [
+    const cityRng = rootRng.fork("city", city);
+    const cityDispositions = cityRng.shuffle<ExternalDisposition>([
       ...ALL_EXTERNAL_DISPOSITIONS,
-      ...Array.from({ length: extraConvertersPerCity }, (): ExternalDisposition => "enthusiastic_converter"),
-    ];
+      "enthusiastic_converter",
+      ...Array.from({ length: extraPeoplePerCity - 1 }, () => cityRng.weighted(weights)),
+    ]);
 
     const cityPeople: ExternalWorldPerson[] = [];
     let citySeq = 0;
 
     for (let idx = 0; idx < cityDispositions.length; idx++) {
       const disposition = cityDispositions[idx]!;
-      globalSeq += 1;
       citySeq += 1;
       const pRng = rootRng.fork("person", city, idx, disposition);
 
-      const firstName = FIRST_NAMES_POOL[(globalSeq * 7 + idx) % FIRST_NAMES_POOL.length]!;
-      const lastName = LAST_NAMES_POOL[(globalSeq * 11 + idx * 3) % LAST_NAMES_POOL.length]!;
+      const drawName = () => [pRng.pick(FIRST_NAMES_POOL), pRng.pick(LAST_NAMES_POOL)] as const;
+      let [firstName, lastName] = drawName();
+      while (usedNames.has(`${firstName} ${lastName}`)) [firstName, lastName] = drawName();
       const name = `${firstName} ${lastName}`;
+      usedNames.add(name);
       const id = `ext_${city}_${String(citySeq).padStart(3, "0")}`;
       const handleBase = `${slugify(firstName)}-${slugify(lastName)}-${city}-${citySeq}`;
-      const neighborhood = meta.neighborhoods[idx % meta.neighborhoods.length]!;
-      const company = meta.companies[idx % meta.companies.length]!;
-      const gender = (["woman", "man", "nonbinary"] as const)[idx % 3]!;
-      const baseEmail =
-        disposition === "hard_bounce_invalid"
-          ? `${handleBase}@former-invalid.example`
-          : `${handleBase}@${company.domain}`;
+      const neighborhood = pRng.pick(meta.neighborhoods);
+      const company = pRng.pick(meta.companies);
+      const gender = pRng.pick(["woman", "man", "nonbinary"] as const);
+      const baseEmail = `${handleBase}@${company.domain}`;
 
       const defs = dispositionDefaults(
         disposition,
@@ -679,13 +715,12 @@ export function buildExternalWorldPopulation(
         neighborhood,
         company,
         baseEmail,
-        handleBase,
         pRng,
       );
       const phoneInfo = buildCityPhone(city, citySeq, disposition);
       const birthKey = computeBirthKey(defs.age, startMs, pRng);
-      const interests = INTEREST_POOLS[idx % INTEREST_POOLS.length]!;
-      const skills = SKILL_POOLS[idx % SKILL_POOLS.length]!;
+      const interests = pRng.pick(INTEREST_POOLS);
+      const skills = pRng.pick(SKILL_POOLS);
 
       const isVenueOwner =
         disposition === "venue_owner_accepts" ||
@@ -702,11 +737,7 @@ export function buildExternalWorldPopulation(
       const effectiveCompany = isVenueOwner ? venueName : company.name;
       const effectiveDomain = isVenueOwner ? `${slugify(venueName)}.example` : company.domain;
       const effectiveEmail =
-        disposition === "role_email_unverified"
-          ? `info@${effectiveDomain}`
-          : disposition === "hard_bounce_invalid"
-            ? defs.email
-            : `${handleBase}@${effectiveDomain}`;
+        disposition === "role_email_unverified" ? `info@${effectiveDomain}` : `${handleBase}@${effectiveDomain}`;
 
       const linkedinHandle = handleBase;
       const linkedinUrl = `https://www.linkedin.com/in/${linkedinHandle}`;
@@ -787,6 +818,7 @@ export function buildExternalWorldPopulation(
           headline: defs.headline,
           email: effectiveEmail,
           emailStatus: defs.emailStatus,
+          reportedEmailStatus: drawReportedEmailStatus(defs.emailStatus, pRng.fork("apollo-report")),
           phone: phoneInfo.e164,
           phoneLineType: phoneInfo.lineType,
           carrierName: phoneInfo.carrierName,
@@ -878,6 +910,7 @@ export function buildExternalWorldPopulation(
           : {}),
         suppressed: false,
         softBounceRemaining: defs.softBounceRemaining,
+        engagement: {},
         threads: {},
         touchesByChannel: {},
         dubClickedSlugs: [],
@@ -899,18 +932,23 @@ export function buildExternalWorldPopulation(
       if (person.bdVenue) byVenueId.set(person.bdVenue.venueId, person);
     }
 
-    // Wire each city's VIP high-status connector to 3 enthusiastic converter peers in the same city.
     const vipPerson = cityPeople.find((p) => p.disposition === "vip_high_status_connector");
-    const extraConverters = cityPeople
-      .filter((p) => p.disposition === "enthusiastic_converter")
-      .slice(-3);
-    if (vipPerson?.vip && extraConverters.length > 0) {
+    const referralPeers = REFERRAL_PEER_DISPOSITIONS
+      .flatMap((d) => cityPeople.filter((p) => p.disposition === d).reverse())
+      .slice(0, 3);
+    if (vipPerson?.vip && referralPeers.length > 0) {
       const mutableVip = vipPerson.vip as { referralPool: readonly string[] };
-      mutableVip.referralPool = extraConverters.map((p) => p.id);
-      for (const peer of extraConverters) {
+      mutableVip.referralPool = referralPeers.map((p) => p.id);
+      for (const peer of referralPeers) {
         peer.referredByPersonId = vipPerson.id;
       }
     }
+  }
+
+  const deadMailboxes = people.filter((p) => p.disposition === "hard_bounce_invalid");
+  if (deadMailboxes.length > 0 && !deadMailboxes.some((p) => p.apollo.reportedEmailStatus === "verified")) {
+    const stale = rootRng.fork("stale-verified").pick(deadMailboxes).apollo as { reportedEmailStatus: ReportedApolloEmailStatus };
+    stale.reportedEmailStatus = "verified";
   }
 
   const resolveByAnyIdentifier = (raw: string): ExternalWorldPerson | undefined => {
@@ -986,7 +1024,7 @@ export function buildExternalWorldPopulation(
         title: p.linkedin.title,
         headline: p.apollo.headline,
         email: p.apollo.email,
-        email_status: p.apollo.emailStatus,
+        email_status: p.apollo.reportedEmailStatus,
         linkedin_url: p.linkedin.url,
         phone_numbers: [
           {
@@ -1006,6 +1044,33 @@ export function buildExternalWorldPopulation(
       };
     });
   };
+
+  const projectPosts = (platform: "linkedin" | "x", city?: SeedCity): WorldSocialPost[] =>
+    listByCity(city)
+      .filter((p) => !isMinor(p.age) && p.disposition !== "role_email_unverified")
+      .flatMap((p) => {
+        const rng = rootRng.fork("posts", platform, p.id);
+        const lines = p.adversarialPayload
+          ? [p.adversarialPayload]
+          : rng.sample([
+              `Good week for ${p.interests[0]!.replace(/_/g, " ")} around ${p.neighborhood}. Who else is in?`,
+              `What we learned about ${p.skills[0]!.replace(/_/g, " ")} at ${p.linkedin.company} this quarter.`,
+              `Looking for a quiet place in ${p.neighborhood} to talk about ${p.interests[1]!.replace(/_/g, " ")}.`,
+              `Three notes on ${p.skills[1]!.replace(/_/g, " ")} from someone still learning it.`,
+            ], 2);
+        return lines.map((text, i): WorldSocialPost => ({
+          id: `wp_${platform}_${p.id}_${i + 1}`,
+          personId: p.id,
+          city: p.city,
+          platform,
+          authorName: p.name,
+          authorHandle: platform === "x" ? p.social.xHandle : p.linkedin.handle,
+          authorHeadline: `${p.linkedin.title} at ${p.linkedin.company}`,
+          text,
+          createdAtMs: startMs - rng.int(2, 14 * 24) * 3_600_000,
+          likes: rng.int(0, 40),
+        }));
+      });
 
   const projectSeedPersonas = (city?: SeedCity): SeedPersona[] =>
     listByCity(city).map((p) => ({
@@ -1200,6 +1265,7 @@ export function buildExternalWorldPopulation(
     listByDisposition,
     projectApolloPeople,
     projectApolloOrganizations,
+    projectPosts,
     projectSeedPersonas,
     projectLoveProfiles,
     projectEventGuests,

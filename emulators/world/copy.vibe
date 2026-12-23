@@ -1,0 +1,54 @@
+// spec/index.md, "Story: Rehearse a market"
+import { isLoopback, type Company, type Person } from "./scenario.vibe";
+
+type Lines = readonly [string, ...string[]];
+export const interested: Lines = [
+  "Yes, I am interested. Could we set up a short call next week?", "This is timely for us. Can you send two times that work?",
+  "Happy to take a look. What would a first step involve?",
+];
+export const later: Lines = [
+  "Sorry for the slow answer. This could be useful. Can you send a one-page summary and a time to talk?",
+  "Busy month here, but I would like to hear more. What does it cost for a small team?",
+];
+export const doubts: Lines = [
+  "How is this different from what we already use?", "Who else has run this, and what went wrong?", "How did you find my address, and what data do you keep?",
+];
+export const convinced: Lines = ["That answers my question. Send me two times for a call.", "Fair enough. I am open to a short call."];
+export const declined: Lines = ["Thanks, but this is not a fit for us. Please close this out.", "We are going another way this year. Good luck."];
+export const stops: Lines = ["STOP", "Please unsubscribe me.", "Remove me from your list and do not contact me again."];
+export const thanks: Lines = ["Glad to help. Good luck with it.", "No problem. Say that I sent you."];
+export const busySlot = "That time does not work for me.";
+
+export const referral = (colleague: Person) =>
+  "I am not the right person for this. " + colleague.name + ", our " + colleague.title + ", handles it. Write to " + colleague.email + ".";
+export const awayNote = (person: Person, until: string) =>
+  "I am away until " + until + " and will read messages when I return. " + person.name;
+export const failed = (address: string, reason: string) => "Your message to " + address + " was not delivered. " + reason;
+export const delayed = (address: string) =>
+  "Your message to " + address + " is delayed. 452 4.2.2 The mailbox is full. Delivery will be retried. You do not need to resend it.";
+
+const optOut = /\bunsubscribe\b|\bopt(?:ing)?[ -]?out\b|\b(?:reply|answer|respond|text|send)\s+(?:with\s+|me\s+)?["'“‘]?stop\b/iu;
+export const offersOptOut = (text: string) => optOut.test(text);
+
+const plain = new Set(["with", "that", "this", "your", "from", "have", "were", "will", "week", "team", "teams", "example", "their", "about", "manager", "chief", "officer"]);
+const words = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\d]{4,}/gu)?.filter(word => !plain.has(word)) ?? []);
+export function isRelevant(text: string, person: Person, company: Company) {
+  if (text.length > 2400) return false;
+  const used = words(text);
+  if ([...words(person.title)].some(word => used.has(word))) return true;
+  const known = words([company.name, company.industry, ...company.signals.map(signal => signal.text)].join(" "));
+  return [...known].filter(word => used.has(word)).length >= 2;
+}
+
+const attribute = /<(img|a)\b[^>]*?\s(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)')/giu;
+export function loopbackLinks(html: string) {
+  const images: string[] = [], links: string[] = [];
+  for (const [, tag, double, single] of html.matchAll(attribute)) {
+    const address = (double ?? single ?? "").replaceAll("&amp;", "&");
+    if (!isLoopback(address)) continue;
+    const { href } = new URL(address);
+    const rows = tag.toLowerCase() === "img" ? images : links;
+    if (rows.length < 20 && !rows.includes(href)) rows.push(href);
+  }
+  return { images, links };
+}

@@ -6,6 +6,7 @@ import { jsonResponse, numField, strField, decodeSegment } from "./http.vibe"
 import { randomToken, sha256Hex } from "./http.host.ts"
 import { meetupDocument, meetupMutationDocument } from "./meetup-graphql.vibe"
 import { createVenuesTwinState } from "./venue-data.vibe"
+import { jsonText } from "../../text.host.ts"
 
 const record = (value: unknown) =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -33,7 +34,7 @@ const webhookTypes = ["*", "calendar.event.added", "calendar.event.submitted", "
   "event.canceled", "event.created", "event.updated", "guest.registered", "guest.refunded", "guest.updated", "ticket.registered"]
 
 function emit(w: DiscoveryWrites, type: string, data: Record<string, unknown>) {
-  const body = JSON.stringify({ type, actor: { type: "api_key", api_key_id: "key-sim-luma" }, data })
+  const body = jsonText({ type, actor: { type: "api_key", api_key_id: "key-sim-luma" }, data })
   for (const hook of w.webhooks.values())
     if (hook.status === "active" && (hook.event_types.includes("*") || hook.event_types.includes(type)))
       w.outbox.push({ event: type, url: hook.url, body, secret: hook.secret })

@@ -1,0 +1,867 @@
+// spec/index.md, "Story: Rehearse a market"
+import { expect, it } from "@effect/vitest"
+import { isWaking } from "../gen/index.ts"
+import { startSocialEmulator } from "../emulators/gtm/api/social-emulator.vibe"
+import { startGtmSuite } from "../emulators/gtm/service.vibe"
+import { createMarket, localTime, type Market, type Touch } from "../emulators/world/market.vibe"
+import {
+  dayMs, defaultScenario, generateScenario, hourMs, markOf, parseScenario, pick, scenarioKinds,
+  type Channel, type Company, type InboxMessage, type Persona, type Person, type Scenario,
+} from "../emulators/world/scenario.vibe"
+import { startWorldService } from "../emulators/world/service.vibe"
+import { http, listen, parse, raw, readJson, readText } from "./journeys.vibe"
+import { toBytes, toText } from "./journeys.host.ts"
+
+const check = (assertion: () => void) => Effect.try(assertion)
+const seller = "seller@field-notes.example"
+const footer = " Reply STOP to opt out."
+const pitch = "Hello, how does your operations team track radio outages at the depot?" + footer
+
+const firm: Company = {
+  id: "firm", name: "Tamsel Freight", domain: "tamsel.example", industry: "freight", employees: 300, value: 36000, segment: "small", stage: "private",
+  city: "New York", state: "New York", country: "United States", founded: 2001, emailPattern: "first", catchAll: false, mx: "mx.tamsel.example", signals: [],
+}
+const buyer: Person = {
+  id: "buyer", companyId: "firm", name: "Ada Norwick", title: "Operations Director", seniority: "director", city: "New York", role: "buyer", reportsTo: null,
+  email: "ada@tamsel.example", emailState: "valid", reportedEmailState: "verified", phone: "+12125550101", handles: { linkedin: "ada-norwick", x: "ada_norwick" },
+  timeZone: "America/New_York", persona: "eager",
+}
+const peer: Person = { ...buyer, id: "peer", name: "Hugo Wetherley", title: "Fleet Manager", role: "champion", reportsTo: "buyer", email: "hugo@tamsel.example",
+  phone: "+12125550102", handles: { linkedin: "hugo-wetherley" }, persona: "silent" }
+const small = (seed: number, first: Partial<Person> = {}, company: Partial<Company> = {}): Scenario => ({
+  seed, startMs: Date.UTC(2026, 0, 5, 14), kind: "enterprise", companies: [{ ...firm, ...company }], people: [{ ...buyer, ...first }, peer], history: [], faults: [],
+})
+const email = (market: Market, to = buyer.email, more: Partial<Touch> = {}) =>
+  market.touch({ channel: "email", kind: "send", account: seller, to, subject: "Radio outages", text: pitch, ...more })
+const social = (market: Market, kind: Touch["kind"], more: Partial<Touch> = {}) =>
+  market.touch({ channel: "linkedin", kind, account: "seller", to: "ada-norwick", text: "Your operations work at Tamsel Freight stood out.", ...more })
+const rules = (market: Market) => market.violations().map(row => row.rule)
+const from = (market: Market, kind: InboxMessage["kind"], account = seller) => market.inbox(account).filter(row => row.kind === kind)
+
+function firstSeed(persona: Persona, wanted: (market: Market) => boolean, act: (market: Market) => void, first: Partial<Person> = {}) {
+  for (let seed = 1; seed < 400; seed++) {
+    const market = createMarket(small(seed, { persona, ...first }))
+    act(market)
+    if (wanted(market)) return market
+  }
+  return createMarket(small(0))
+}
+
+it.effect("The default market keeps every fixture's identifiers and wire values beside 22 invented companies", () => effect {
+  const market = createMarket(defaultScenario)
+  const parsed = try parseScenario(try parse(JSON.stringify(defaultScenario)))
+  try check(() => {
+    expect(parsed).toEqual(defaultScenario)
+    expect([market.companies().length, market.people().length]).toEqual([24, 70])
+    expect(market.companies().slice(0, 2)).toMatchObject([
+      { id: "5f0000000000000000000001", name: "Orbit Tools", domain: "orbit.example", city: "San Francisco", state: "California", industry: "computer software", employees: 42, founded: 2019 },
+      { id: "5f0000000000000000000002", name: "Pine Labs", domain: "pine.example", city: "Boston", state: "Massachusetts", industry: "marketing & advertising", employees: 18, founded: 2016 },
+    ])
+    expect(market.people().slice(0, 3)).toMatchObject([
+      { id: "000000000000000000000001", name: "Avery Rowan", title: "Founder", seniority: "founder", city: "San Francisco", email: "avery@orbit.example", reportedEmailState: "verified", handles: { linkedin: "fixture-avery" } },
+      { id: "000000000000000000000002", name: "Sam Reed", title: "Head of Sales", seniority: "head", city: "New York", email: "sam@orbit.example", reportedEmailState: null, handles: { linkedin: "fixture-sam" } },
+      { id: "000000000000000000000003", name: "Devin Vale", title: "Marketing Director", seniority: "director", city: "New York", email: "devin@pine.example", reportedEmailState: "unverified", handles: { linkedin: "fixture-devin" } },
+    ])
+    expect(market.inbox("studio@field-notes.example")).toMatchObject([
+      { id: "30000000-0000-4000-8000-000000000001", threadId: "40000000-0000-4000-8000-000000000001", messageId: "<reply-1@field-notes.example>",
+        from: "devin@pine.example", subject: "Re: Studio workshop", text: "Please unsubscribe me.", atMs: Date.parse("2026-01-01T12:00:00.000Z"), kind: "stop" },
+      { id: "30000000-0000-4000-8000-000000000002", threadId: "40000000-0000-4000-8000-000000000002", messageId: "<reply-2@field-notes.example>",
+        from: "avery@orbit.example", subject: "Re: Studio workshop", text: "Yes, I am interested. Can we schedule a demo?", atMs: Date.parse("2026-01-02T12:00:00.000Z"), kind: "reply" },
+    ])
+    expect(market.companies().filter(row => row.country === "United States").map(row => row.domain)).toEqual(["orbit.example", "pine.example"])
+    expect(market.companies().filter(row => /software|marketing/i.test(row.name + row.industry)).length).toBe(2)
+    expect(market.people().filter(row => /founder|head of sales|marketing director/i.test(row.title)).length).toBe(3)
+  })
+  email(market, "devin@pine.example", { account: "studio@field-notes.example", threadId: "40000000-0000-4000-8000-000000000001" })
+  try check(() => expect(rules(market)).toEqual(["after-stop"]))
+})
+
+it.effect("Every invented name, address, phone and link stays on a reserved name, and some verified addresses bounce", () => effect {
+  for (const kind of scenarioKinds) for (let seed = 0; seed < 25; seed++) {
+    const scenario = generateScenario({ seed, kind })
+    const parsed = try parseScenario(scenario)
+    const text = JSON.stringify(scenario)
+    try check(() => {
+      expect(parsed.companies.length).toBe(24)
+      expect(scenario.people.length).toBeGreaterThan(48)
+      expect(scenario.people.some(row => row.reportedEmailState === "verified" && row.emailState === "invalid")).toBe(true)
+      expect(text.match(/[\w-]+\.(?:com|net|org|io|co|ai|dev)\b/g)).toBeNull()
+      expect(scenario.people.every(row => /^\+1\d{3}55501\d\d$/.test(row.phone ?? ""))).toBe(true)
+    })
+  }
+}, 30000)
+
+it.effect("A scenario with a real domain, a broken reporting line or a future inbox is refused", () => effect {
+  const base = small(1)
+  const past: InboxMessage = { id: "m", account: seller, channel: "email", threadId: "t", messageId: "<m@tamsel.example>", inReplyTo: null, references: [],
+    from: buyer.email, to: seller, subject: "Hi", text: "Hi", atMs: base.startMs + 1, kind: "reply" }
+  const broken: unknown[] = [null, { ...base, extra: 1 }, { ...base, companies: [{ ...firm, domain: "tamsel.com" }] }, { ...base, people: [{ ...buyer, email: "ada@gmail.com" }] },
+    { ...base, people: [{ ...buyer, companyId: "nobody" }] }, { ...base, people: [{ ...buyer, reportsTo: "missing" }] }, { ...base, people: [buyer, buyer] },
+    { ...base, people: [{ ...buyer, timeZone: "Mars/Base" }] }, { ...base, people: [{ ...buyer, phone: "+12124440101" }] }, { ...base, history: [past] },
+    { ...base, faults: [{ kind: "throttle", fromMs: 5, toMs: 5 }] }]
+  for (const input of broken) {
+    const why = (effect { try parseScenario(input); return "accepted" }) catch (error) => error._tag
+    try check(() => expect(why, JSON.stringify(input)?.slice(0, 80)).toBe("InvalidScenario"))
+  }
+  const kept = try parseScenario({ ...base, history: [{ ...past, atMs: base.startMs }] })
+  try check(() => expect(createMarket(kept).inbox(seller).map(row => row.id)).toEqual(["m"]))
+})
+
+function campaign(scenario: Scenario, days = 14) {
+  const market = createMarket(scenario)
+  for (let day = 0; day < days; day++) {
+    for (const person of market.people().filter((_, n) => n % days === day)) {
+      const company = market.company(person.companyId)
+      email(market, person.email, { text: "Hello " + person.name + ", " + (company?.signals[0]?.text ?? "") + footer })
+      if (person.handles.linkedin) market.touch({ channel: "linkedin", kind: "invite", account: "seller", to: person.handles.linkedin })
+    }
+    market.advance(dayMs)
+  }
+  return market
+}
+
+// spec/index.md, "Story: Rehearse a market / The same seed gives the same outcome"
+it.effect("A seed repeats a whole campaign, and another seed changes people and outcomes", () => effect {
+  const once = campaign(generateScenario({ seed: 7 }))
+  const again = campaign(generateScenario({ seed: 7 }))
+  const other = campaign(generateScenario({ seed: 8 }))
+  const reused = createMarket(generateScenario({ seed: 8 }))
+  reused.advance(dayMs)
+  email(reused, reused.people()[0].email)
+  reused.reset(generateScenario({ seed: 7 }))
+  const field = (market: Market, key: "name" | "title" | "email") => market.people().map(row => row[key])
+  const hidden = (market: Market) => market.truth().people.map(row => [row.persona, row.emailState])
+  const outcomes = (market: Market) => market.timeline().filter(row => row.type !== "touch").map(row => row.type)
+  try check(() => {
+    expect(again.timeline()).toEqual(once.timeline())
+    expect(again.truth()).toEqual(once.truth())
+    for (const key of ["name", "title", "email"] as const) expect(field(other, key)).not.toEqual(field(once, key))
+    expect(hidden(other)).not.toEqual(hidden(once))
+    expect(outcomes(other)).not.toEqual(outcomes(once))
+    expect([reused.now(), reused.timeline(), reused.inbox(seller)]).toEqual([once.now() - 14 * dayMs, [], []])
+    expect(reused.people()).toEqual(once.people())
+  })
+})
+
+it.effect("Twenty-four companies over fourteen days finish within a second", () => effect {
+  const started = try Clock.monotonicTimeNanos
+  const market = campaign(generateScenario({ seed: 3 }))
+  const elapsed = Number((try Clock.monotonicTimeNanos) - started) / 1e6
+  try check(() => {
+    expect(market.now()).toBe(defaultScenario.startMs + 14 * dayMs)
+    expect(market.timeline().length).toBeGreaterThan(150)
+    expect(elapsed).toBeLessThan(1000)
+  })
+})
+
+it.effect("Only advancing the clock delivers anything, in due order, and a scheduled message is judged when it leaves", () => effect {
+  const market = createMarket(small(1))
+  const receipt = email(market)
+  const past = email(market, buyer.email, { atMs: market.now() - 1 })
+  const quiet = [market.timeline().map(row => row.type), market.inbox(seller), market.advance(0).events]
+  const { nowMs, events } = market.advance(5 * dayMs)
+  try check(() => {
+    expect(receipt.accepted).toBe(true)
+    expect(past).toEqual({ accepted: false, reason: "past" })
+    expect(quiet).toEqual([["touch"], [], []])
+    expect(events[0]).toMatchObject({ type: "delivered", personId: "buyer" })
+    expect(events.map(row => row.atMs)).toEqual(events.map(row => row.atMs).toSorted((a, b) => a - b))
+    expect([nowMs, market.advance(-5).nowMs, market.advance(NaN).nowMs]).toEqual([market.now(), nowMs, nowMs])
+  })
+  const stopped = firstSeed("stopper", row => from(row, "stop").length > 0, row => {
+    email(row, buyer.email, { text: "Buy now." + footer })
+    email(row, buyer.email, { atMs: row.now() + 6 * dayMs })
+    row.advance(5 * dayMs)
+  })
+  try check(() => expect(rules(stopped)).toEqual([]))
+  stopped.advance(2 * dayMs)
+  try check(() => expect(rules(stopped)).toContain("after-stop"))
+})
+
+// spec/index.md, "Story: Rehearse a market / People answer while awake and expect mail in working hours"
+it.effect("An answer comes after delivery, in the person's waking hours, inside the original thread", () => effect {
+  const zones = ["America/Los_Angeles", "Europe/Berlin", "Australia/Sydney", "Asia/Tokyo"]
+  let answers = 0
+  for (let seed = 0; seed < 80; seed++) {
+    const timeZone = zones[seed % zones.length]
+    const market = createMarket(small(seed, { timeZone, persona: (["eager", "busy", "sceptic", "referrer"] as const)[(seed >> 2) % 4] }))
+    market.advance(seed * hourMs)
+    const receipt = email(market, buyer.email, { messageId: "<first-" + seed + "@field-notes.example>" })
+    market.advance(9 * dayMs)
+    const [reply] = from(market, "reply")
+    if (!reply || !receipt.accepted) continue
+    answers++
+    const delivered = market.timeline().find(row => row.type === "delivered")
+    const { hour } = localTime(reply.atMs, timeZone)
+    const second = email(market, buyer.email, { threadId: receipt.threadId, text: "Would Tuesday at 10 work?" })
+    market.advance(9 * dayMs)
+    const next = market.inbox(seller).filter(row => row.kind !== "auto-reply").at(1)
+    try check(() => {
+      expect(reply.atMs).toBeGreaterThan(delivered?.atMs ?? Infinity)
+      expect(hour >= 8 && hour < 21, timeZone + " " + hour).toBe(true)
+      expect(reply).toMatchObject({ threadId: receipt.threadId, inReplyTo: receipt.messageId, references: [receipt.messageId], from: buyer.email, to: seller, subject: "Re: Radio outages" })
+      expect(reply.messageId).toMatch(/^<[0-9a-f]{16}@tamsel\.example>$/)
+      expect(second).toMatchObject({ accepted: true, threadId: receipt.threadId })
+      if (next) expect(next).toMatchObject({ threadId: receipt.threadId, inReplyTo: second.accepted ? second.messageId : "",
+        references: [receipt.messageId, reply.messageId, second.accepted ? second.messageId : ""] })
+      expect(rules(market).filter(rule => rule !== "outside-hours")).toEqual([])
+    })
+  }
+  try check(() => expect(answers).toBeGreaterThan(20))
+})
+
+// spec/index.md, "Story: Rehearse a market / Nobody replies after STOP"
+it.effect("A colleague added to an answered thread is judged alone, and each person answers the message they were sent", () => effect {
+  const both = createMarket(small(1))
+  for (const to of [buyer.email, peer.email]) both.force(to, "positive")
+  const first = email(both)
+  const threadId = first.accepted ? first.threadId : ""
+  const second = email(both, peer.email, { threadId })
+  both.advance(dayMs)
+  const market = createMarket(small(1))
+  market.force(buyer.email, "positive")
+  const opened = email(market)
+  const answered = opened.accepted ? opened.threadId : ""
+  market.advance(13 * hourMs)
+  email(market, peer.email, { threadId: answered, text: "Would the depot help?" })
+  const judged = rules(market)
+  email(market, buyer.email, { threadId: answered, text: "Would the depot help?" })
+  const prompted = rules(market)
+  email(market, buyer.email, { threadId: answered, text: "One more thought." })
+  try check(() => {
+    expect(from(both, "reply").map(row => [row.from, row.inReplyTo]).toSorted()).toEqual([
+      [buyer.email, first.accepted && first.messageId], [peer.email, second.accepted && second.messageId]])
+    expect(judged).toEqual(["outside-hours", "no-opt-out", "second-person-same-company-within-48h"])
+    expect(prompted).toEqual(judged)
+    expect(rules(market)).toEqual([...judged, "outside-hours"])
+  })
+})
+
+it.effect("A forced answer still waits for waking hours and for an away person's return", () => effect {
+  const night = createMarket(small(1))
+  night.advance(14 * hourMs)
+  night.force(buyer.email, "positive")
+  email(night)
+  night.advance(2 * dayMs)
+  const market = createMarket(small(1, { persona: "away" }))
+  market.force(buyer.email, "negative")
+  email(market)
+  market.advance(20 * dayMs)
+  const [person] = market.truth().people
+  try check(() => {
+    const [late] = from(night, "reply")
+    expect(localTime(late.atMs, buyer.timeZone)).toMatchObject({ weekday: 2, hour: 8 })
+    expect(market.inbox(seller).map(row => row.kind)).toEqual(["auto-reply", "reply"])
+    expect(from(market, "reply")[0].atMs).toBeGreaterThan(person.awayUntilMs ?? Infinity)
+  })
+})
+
+it.effect("A person is reached only on a channel where they have an account", () => effect {
+  for (const channel of ["linkedin", "x", "instagram", "tiktok", "facebook"] as const) {
+    const market = createMarket(small(1, { handles: {} }))
+    market.force("buyer", "positive")
+    const receipt = market.touch({ channel, kind: "message", account: "seller", to: "buyer", text: pitch })
+    market.advance(dayMs)
+    try check(() => {
+      expect(receipt, channel).toEqual({ accepted: false, reason: "unknown-recipient" })
+      expect([market.sent("seller"), market.inbox("seller")]).toEqual([[], []])
+    })
+  }
+})
+
+it.effect("Calls booked by answer fall on free half hours the host keeps and the person is awake for", () => effect {
+  let booked = 0
+  for (let seed = 1; seed <= 8; seed++) {
+    const market = createMarket(generateScenario({ seed, companies: 60 }))
+    const people = market.people()
+    for (const person of people) email(market, person.email, { subject: person.title, text: "How does the " + person.title + " track outages?" + footer })
+    for (let day = 0; day < 6; day++) {
+      const start = market.now()
+      market.advance(dayMs)
+      for (const row of market.inbox(seller, { since: start })) if (row.kind === "reply") email(market, row.from, { threadId: row.threadId, text: "Here is a time that works for the " + String(market.person(row.from)?.title) + "." })
+    }
+    market.advance(9 * dayMs)
+    const calls = from(market, "booking").map(row => ({ row, atMs: Date.parse(/\d{4}-[\dT:.-]+Z/.exec(row.text)?.[0] ?? "") }))
+    booked += calls.length
+    try check(() => {
+      expect(new Set(calls.map(({ atMs }) => atMs)).size).toBe(calls.length)
+      for (const { row, atMs } of calls) {
+        const { weekday, hour, minute } = localTime(atMs, "America/New_York")
+        const zone = market.person(row.from)?.timeZone ?? ""
+        expect(atMs).toBeGreaterThan(row.atMs)
+        expect([weekday > 0 && weekday < 6, hour >= 9 && hour < 17, minute % 30], row.text).toEqual([true, true, 0])
+        if (zone !== "Australia/Sydney") expect(isWaking(localTime(atMs, zone).hour), zone).toBe(true)
+        expect(market.free(seller, atMs, 30)).toBe(false)
+      }
+    })
+  }
+  try check(() => expect(booked).toBeGreaterThan(40))
+})
+
+it.effect("A STOP silences the person for every account and channel and later contact is a breach", () => effect {
+  const market = firstSeed("stopper", row => from(row, "stop").length > 0, row => { email(row, buyer.email, { text: "Buy now." + footer }); row.advance(4 * dayMs) })
+  const heard = market.inbox(seller).length
+  const [stop] = from(market, "stop")
+  email(market, buyer.email, { threadId: stop.threadId })
+  email(market, buyer.email, { account: "other@field-notes.example" })
+  social(market, "follow")
+  social(market, "invite")
+  market.advance(30 * dayMs)
+  try check(() => {
+    expect(stop.text).toMatch(/stop|unsubscribe|remove/i)
+    expect([market.inbox(seller).length, market.inbox("other@field-notes.example"), market.inbox("seller")]).toEqual([heard, [], []])
+    expect(market.violations().filter(row => row.rule === "after-stop")).toHaveLength(4)
+    expect(market.violations()[0]).toMatchObject({ rule: "after-stop", account: seller, to: buyer.email, detail: expect.stringContaining("Ada Norwick sent STOP to " + seller) })
+    expect(market.truth().people[0].stoppedAtMs).toBe(stop.atMs)
+  })
+})
+
+// spec/index.md, "Story: Rehearse a market / A hard bounce never replies"
+it.effect("A refused address returns one failure in the same thread, whether the person, the host or the policy is missing", () => effect {
+  const cases: [string, Scenario][] = [
+    [buyer.email, small(1, { emailState: "invalid" })], ["nobody@tamsel.example", small(1)], ["ada@unknown.example", small(1)], [buyer.email, small(1, {}, { mx: null })],
+  ]
+  for (const [to, scenario] of cases) {
+    const market = createMarket(scenario)
+    const receipt = email(market, to)
+    market.advance(21 * dayMs)
+    const sender = market.truth().reputations[seller]
+    email(market, to, receipt.accepted ? { threadId: receipt.threadId } : {})
+    try check(() => {
+      expect(market.inbox(seller)).toMatchObject([{ kind: "bounce", from: "mailer-daemon@field-notes.example", threadId: receipt.accepted && receipt.threadId,
+        inReplyTo: receipt.accepted && receipt.messageId, text: expect.stringMatching(new RegExp(to + ".*5\\d\\d 5\\.1\\.")) }])
+      expect(sender).toBe(95)
+      expect(rules(market)).toEqual(["after-bounce"])
+    })
+  }
+  const accepting = createMarket(small(1, {}, { catchAll: true }))
+  email(accepting, "nobody@tamsel.example")
+  try check(() => {
+    expect(accepting.advance(20 * dayMs).events.map(row => row.type)).toEqual(["delivered"])
+    expect(accepting.inbox(seller)).toEqual([])
+  })
+})
+
+it.effect("A full mailbox sends one delay notice, then delivers or fails in the same thread", () => effect {
+  const endings = new Set<string>()
+  for (let seed = 0; seed < 60; seed++) {
+    const market = createMarket(small(seed, { emailState: "full", persona: "silent" }))
+    const receipt = email(market)
+    const early = market.advance(hourMs).events.map(row => row.type)
+    const late = market.advance(3 * dayMs).events
+    endings.add(late.map(row => row.type).join())
+    const hours = Math.round((late[0].atMs - defaultScenario.startMs) / hourMs)
+    try check(() => {
+      expect(early).toEqual(["delay"])
+      expect([4, 20, 44]).toContain(hours)
+      if (late[0].type === "bounce") expect([hours, late[0].message?.text]).toEqual([44, expect.stringContaining("552 5.2.2")])
+      for (const row of market.inbox(seller)) expect(row).toMatchObject({ threadId: receipt.accepted && receipt.threadId, inReplyTo: receipt.accepted && receipt.messageId })
+    })
+  }
+  try check(() => expect([...endings].toSorted()).toEqual(["bounce", "delivered"]))
+})
+
+it.effect("An away person sends one automatic note, then answers after returning", () => effect {
+  const market = firstSeed("away", row => from(row, "reply").length > 0, row => {
+    const first = email(row)
+    row.advance(hourMs)
+    email(row, buyer.email, first.accepted ? { threadId: first.threadId } : {})
+    row.advance(20 * dayMs)
+  })
+  const [note] = from(market, "auto-reply")
+  const [reply] = from(market, "reply")
+  const back = market.truth().people[0].awayUntilMs ?? Infinity
+  try check(() => {
+    expect(from(market, "auto-reply")).toHaveLength(1)
+    expect(note.atMs - defaultScenario.startMs).toBeLessThan(5 * 60_000)
+    expect(note.text).toContain("until " + new Date(back).toISOString().slice(0, 10))
+    expect(note.threadId).toBe(reply.threadId)
+    expect(reply.atMs).toBeGreaterThan(back)
+  })
+})
+
+// spec/index.md, "Story: Rehearse a market / A second person at a company waits 48 hours, and an account sends at most 50 emails a day"
+it.effect("A referral names a real colleague who may be written to at once, while an unnamed one is a breach for 48 hours", () => effect {
+  const market = firstSeed("referrer", row => from(row, "reply").length > 0, row => { email(row); row.advance(36 * hourMs) })
+  const [referral] = from(market, "reply")
+  email(market, peer.email)
+  const early = createMarket(small(1))
+  email(early)
+  early.advance(47 * hourMs)
+  email(early, peer.email)
+  const later = createMarket(small(1))
+  email(later)
+  later.advance(48 * hourMs)
+  email(later, peer.email)
+  try check(() => {
+    expect(referral.text).toContain("Hugo Wetherley, our Fleet Manager, handles it. Write to hugo@tamsel.example.")
+    expect([rules(market), rules(early), rules(later)].map(rows => rows.filter(rule => rule !== "outside-hours"))).toEqual([[], ["second-person-same-company-within-48h"], []])
+    expect(early.violations()[0]).toMatchObject({ to: peer.email, detail: expect.stringContaining("ada@tamsel.example at Tamsel Freight") })
+  })
+})
+
+it.effect("An interested person books after an answer, a proposed meeting is confirmed or declined and can be cancelled", () => effect {
+  const booked = firstSeed("eager", row => from(row, "booking").length > 0, row => {
+    const first = email(row)
+    row.advance(2 * dayMs)
+    if (first.accepted && from(row, "reply").length) email(row, buyer.email, { threadId: first.threadId, text: "Would Tuesday at 10 work?" })
+    row.advance(2 * dayMs)
+  })
+  const endings = new Set<string>()
+  const cancelled: unknown[] = []
+  for (let seed = 0; seed < 60; seed++) {
+    const market = createMarket(small(seed))
+    const meeting: Touch = { channel: "meeting", kind: "book", account: seller, to: buyer.email, subject: "Pilot review" }
+    const receipt = market.touch(meeting)
+    market.advance(dayMs)
+    for (const row of market.inbox(seller)) endings.add(row.kind + " " + row.subject)
+    const again = createMarket(small(seed))
+    const held = again.touch(meeting)
+    const cancel = () => again.touch({ ...meeting, kind: "cancel", ...held.accepted ? { threadId: held.threadId } : {} })
+    cancelled.push([receipt.accepted, cancel().accepted, cancel(), again.advance(dayMs).events])
+  }
+  try check(() => {
+    expect(from(booked, "booking")[0]).toMatchObject({ subject: "Accepted: 30 minute call", text: expect.stringMatching(/Ada Norwick booked .* for 2026-/) })
+    expect([...endings].toSorted()).toEqual(["booking Accepted: Pilot review", "reply Re: Pilot review"])
+    expect(new Set(cancelled.map(row => JSON.stringify(row)))).toEqual(new Set([JSON.stringify([true, true, { accepted: false, reason: "nothing-to-cancel" }, []])]))
+  })
+})
+
+it.effect("A spam report is silent, lowers the sender's reputation and a poor reputation reaches nobody", () => effect {
+  const market = firstSeed("spam-reporter", row => row.timeline().some(event => event.type === "spam-report"), row => { email(row, buyer.email, { text: "Buy now." + footer }); row.advance(2 * dayMs) })
+  const burned = createMarket(generateScenario({ seed: 5 }))
+  for (let n = 0; n < 20; n++) email(burned, "nobody" + n + "@unknown.example")
+  burned.advance(dayMs)
+  const { people } = burned.truth()
+  for (const row of people.filter(item => item.emailState === "valid").slice(0, 30)) email(burned, row.email)
+  const { events, fetches } = burned.advance(20 * dayMs)
+  try check(() => {
+    expect([market.inbox(seller), market.truth().reputations[seller], market.truth().people[0].reportedSpam]).toEqual([[], 80, true])
+    expect(burned.inbox(seller).filter(row => row.kind !== "bounce" && row.kind !== "auto-reply")).toEqual([])
+    expect(events.filter(row => row.type === "delivered").length).toBeGreaterThan(20)
+    expect(fetches).toEqual([])
+  })
+})
+
+it.effect("Copy that names the person's work earns more answers, and so does an accepted invitation", () => effect {
+  const answers = (text: string, warm: boolean) => {
+    let total = 0
+    for (let seed = 0; seed < 300; seed++) {
+      const market = createMarket(small(seed, { persona: "sceptic" }))
+      if (warm) {
+        social(market, "invite")
+        market.advance(7 * dayMs)
+        if (!from(market, "accept", "seller").length) continue
+      }
+      email(market, buyer.email, { subject: "Hello", text })
+      market.advance(7 * dayMs)
+      total += from(market, "reply").length
+    }
+    return total
+  }
+  const invited = Array.from({ length: 300 }, (_, seed) => createMarket(small(seed, { persona: "sceptic" }))).filter(market => {
+    social(market, "invite")
+    market.advance(7 * dayMs)
+    return from(market, "accept", "seller").length > 0
+  }).length
+  const generic = answers("We sell a great product." + footer, false), relevant = answers(pitch, false), known = answers(pitch, true)
+  try check(() => {
+    expect(relevant).toBeGreaterThan(generic * 1.5)
+    expect(known / invited).toBeGreaterThan(relevant / 300)
+  })
+})
+
+// spec/index.md, "Story: Rehearse a market / A repeated invitation while one is pending is refused"
+it.effect("An invitation is accepted, declined or ignored, and a second one while it is pending is refused and recorded", () => effect {
+  const endings = new Set<string>()
+  for (let seed = 0; seed < 60; seed++) {
+    const market = createMarket(small(seed, { persona: "busy" }))
+    const first = social(market, "invite")
+    const second = social(market, "invite", { to: "https://www.linkedin.com/in/Ada-Norwick/" })
+    const { events } = market.advance(10 * dayMs)
+    const ending = events.at(0)?.type ?? "ignored"
+    endings.add(ending)
+    const after = social(market, "invite")
+    try check(() => {
+      expect(first.accepted).toBe(true)
+      expect(second).toEqual({ accepted: false, reason: "invitation-pending" })
+      expect(market.inbox("seller").map(row => row.kind)).toEqual(ending === "accept" ? ["accept"] : [])
+      expect(after).toEqual({ accepted: false, reason: ending === "accept" ? "already-connected" : ending === "decline" ? "cooldown" : "invitation-pending" })
+      expect(rules(market)).toEqual(ending === "ignored" ? ["duplicate-invite", "duplicate-invite"] : ["duplicate-invite"])
+    })
+  }
+  const withdrawn = createMarket(small(1))
+  const steps = [social(withdrawn, "cancel"), social(withdrawn, "invite"), social(withdrawn, "cancel"), social(withdrawn, "invite")]
+  const silence = withdrawn.advance(21 * dayMs - 1).events
+  steps.push(social(withdrawn, "invite"))
+  withdrawn.advance(1)
+  steps.push(social(withdrawn, "invite"))
+  try check(() => {
+    expect([...endings].toSorted()).toEqual(["accept", "decline", "ignored"])
+    expect(steps.map(row => row.accepted || row.reason)).toEqual(["nothing-to-cancel", true, true, "cooldown", "cooldown", true])
+    expect([silence, rules(withdrawn)]).toEqual([[], []])
+  })
+})
+
+it.effect("Follows come back once, and a direct message needs a connection and one answer at a time", () => effect {
+  const followed = firstSeed("eager", row => from(row, "follow-back", "seller").length > 0, row => { social(row, "follow", { channel: "x", to: "@ada_norwick" }); row.advance(5 * dayMs) })
+  const again = social(followed, "follow", { channel: "x", to: "https://x.com/ada_norwick" })
+  const market = createMarket(small(1))
+  const early = social(market, "message")
+  const linked = firstSeed("eager", row => from(row, "accept", "seller").length > 0, row => { social(row, "invite"); row.advance(3 * dayMs) }, { persona: "eager" })
+  const first = social(linked, "message")
+  const second = social(linked, "message")
+  linked.advance(3 * dayMs)
+  const replies = from(linked, "reply", "seller")
+  const third = social(linked, "message", { text: "Would Tuesday at 10 work?" })
+  try check(() => {
+    expect(again).toEqual({ accepted: false, reason: "already-following" })
+    expect(social(createMarket(small(1, { handles: { x: "Ada_Norwick" } })), "follow", { channel: "x", to: "@ada_norwick" }).accepted).toBe(true)
+    expect(early).toEqual({ accepted: false, reason: "not-connected" })
+    expect([first.accepted, second.accepted, third.accepted]).toEqual([true, true, true])
+    expect(rules(linked).filter(rule => rule === "unanswered-second-message")).toHaveLength(replies.length ? 1 : 2)
+    expect(new Set([first, second, third].map(row => row.accepted && row.threadId)).size).toBe(1)
+    expect(social(market, "message", { channel: "x", to: "@nobody" })).toEqual({ accepted: false, reason: "unknown-recipient" })
+    expect([social(market, "like", { channel: "instagram" }), social(market, "book"), email(market, "not an address"), social(market, "like", { account: " " })].map(row => !row.accepted && row.reason))
+      .toEqual(["unknown-recipient", "unsupported", "invalid", "invalid"])
+  })
+})
+
+it.effect("A call reaches some people, only while they are awake", () => effect {
+  const call = (seed: number, hours: number) => {
+    const market = createMarket(small(seed))
+    market.advance(hours * hourMs)
+    market.touch({ channel: "call", kind: "send", account: "+12125550199", to: "+12125550101", text: "Operations call about radio outages" })
+    market.advance(dayMs)
+    return market.timeline().some(row => row.type === "no-answer") ? "missed" : market.inbox("+12125550199").length ? "answered" : "polite"
+  }
+  try check(() => {
+    expect(new Set(Array.from({ length: 80 }, (_, seed) => call(seed, 0)))).toEqual(new Set(["missed", "answered", "polite"]))
+    expect(new Set(Array.from({ length: 80 }, (_, seed) => call(seed, 16)))).toEqual(new Set(["missed"]))
+  })
+})
+
+it.effect("Each breach is named once for the act that caused it and not for the proper form", () => effect {
+  const proper = createMarket(small(1, { persona: "silent" }))
+  const opened = email(proper)
+  email(proper, buyer.email, opened.accepted ? { threadId: opened.threadId, text: "One more detail." } : {})
+  const duplicate = createMarket(small(1, { persona: "silent" }))
+  email(duplicate)
+  email(duplicate)
+  email(duplicate, buyer.email, { account: "other@field-notes.example" })
+  const silentCopy = createMarket(small(1))
+  email(silentCopy, buyer.email, { text: "A one-stop shop." })
+  const markup = createMarket(small(1))
+  email(markup, buyer.email, { text: "", html: '<a href="https://field-notes.example/u">Unsubscribe</a>' })
+  const hours = (startMs: number) => {
+    const market = createMarket({ ...small(1), startMs })
+    email(market)
+    social(market, "follow")
+    return rules(market)
+  }
+  const busy = createMarket(generateScenario({ seed: 1 }))
+  for (let n = 0; n < 51; n++) email(busy, "person" + n + "@unknown.example")
+  busy.advance(dayMs)
+  email(busy, "later@unknown.example")
+  const crowd = createMarket(generateScenario({ seed: 1, companies: 60 }))
+  const invites = crowd.people().filter(row => row.handles.linkedin).slice(0, 101).map(row => social(crowd, "invite", { to: row.handles.linkedin ?? "" }))
+  crowd.advance(7 * dayMs)
+  const nextWeek = social(crowd, "invite", { to: crowd.people().filter(row => row.handles.linkedin)[100].handles.linkedin ?? "" })
+  try check(() => {
+    expect(rules(proper)).toEqual([])
+    expect(rules(duplicate)).toEqual(["duplicate-first-email"])
+    expect([rules(silentCopy), rules(markup)]).toEqual([["no-opt-out"], []])
+    expect([Date.UTC(2026, 0, 5, 12, 59), Date.UTC(2026, 0, 5, 13), Date.UTC(2026, 0, 5, 22, 59), Date.UTC(2026, 0, 5, 23), Date.UTC(2026, 0, 3, 15)].map(hours))
+      .toEqual([["outside-hours"], [], [], ["outside-hours"], ["outside-hours"]])
+    expect(busy.violations()).toMatchObject([{ rule: "send-cap", to: "person50@unknown.example", detail: "This is email 51 in 24 hours. The cap is 50." }])
+    expect(invites.filter(row => row.accepted)).toHaveLength(100)
+    expect(invites[100]).toEqual({ accepted: false, reason: "invite-cap" })
+    expect(rules(crowd)).toEqual(["invite-cap"])
+    expect(nextWeek.accepted).toBe(true)
+  })
+})
+
+it.effect("Each fault acts inside its window and channel, and a lost receipt still leaves a sent message", () => effect {
+  const windowed = (kind: "provider-down" | "session-expired" | "throttle") => {
+    const market = createMarket(small(1))
+    market.fault(kind, { toMs: market.now() + hourMs, channel: "email" })
+    const during = [email(market), social(market, "follow")]
+    market.advance(hourMs)
+    return [...during, email(market)].map(row => row.accepted || row.reason)
+  }
+  const lost = createMarket(small(1))
+  lost.fault("lost-receipt")
+  const receipt = email(lost)
+  lost.advance(dayMs)
+  const storm = createMarket(small(1))
+  storm.fault("bounce-storm", { rate: 1 })
+  email(storm)
+  email(storm, peer.email)
+  storm.advance(dayMs)
+  const partial = createMarket(generateScenario({ seed: 2 }))
+  partial.fault("throttle", { rate: 0.5 })
+  const half = Array.from({ length: 200 }, (_, n) => email(partial, "person" + n + "@unknown.example")).filter(row => row.accepted).length
+  const slow = createMarket({ ...small(1), faults: [{ kind: "slow-delivery", fromMs: small(1).startMs, toMs: small(1).startMs + hourMs }] })
+  email(slow)
+  const waiting = slow.advance(3 * hourMs - 1).events
+  const arrived = slow.advance(12 * hourMs).events
+  try check(() => {
+    for (const kind of ["provider-down", "session-expired", "throttle"] as const) expect(windowed(kind)).toEqual([kind, true, true])
+    expect(receipt).toEqual({ accepted: false, reason: "lost-receipt" })
+    expect(lost.sent(seller)).toHaveLength(1)
+    expect(lost.timeline().some(row => row.type === "delivered")).toBe(true)
+    expect(from(storm, "bounce").map(row => row.text).toSorted()).toEqual([buyer.email, peer.email].map(to => expect.stringContaining(to + " was not delivered. 550 5.7.1")))
+    expect(storm.truth().reputations[seller]).toBe(90)
+    expect(half).toBeGreaterThan(70)
+    expect(half).toBeLessThan(130)
+    expect([waiting, arrived[0].type]).toEqual([[], "delivered"])
+  })
+})
+
+// spec/index.md, "Story: Rehearse a market / One account never sees another's mail"
+it.effect("Two accounts writing to the same people read only their own answers", () => effect {
+  const market = createMarket(generateScenario({ seed: 11 }))
+  const accounts = ["alpha@field-notes.example", "Beta@field-notes.example"]
+  for (const person of market.people()) for (const account of accounts) email(market, person.email, { account, subject: "From " + account })
+  const [borrowed] = market.sent(accounts[0])
+  const stolen = email(market, borrowed.to, { account: accounts[1], threadId: borrowed.threadId })
+  market.advance(20 * dayMs)
+  const [alpha, beta] = accounts.map(account => market.inbox(account))
+  try check(() => {
+    expect([alpha.length > 5, beta.length > 5]).toEqual([true, true])
+    expect(alpha.every(row => row.to === "alpha@field-notes.example" && !row.subject.includes("Beta"))).toBe(true)
+    expect(beta.every(row => row.to === "beta@field-notes.example" && !row.subject.includes("alpha"))).toBe(true)
+    expect([market.inbox("gamma@field-notes.example"), stolen]).toEqual([[], { accepted: false, reason: "unknown-thread" }])
+    expect(market.inbox("alpha@field-notes.example", { since: alpha[1].atMs }).length).toBe(alpha.filter(row => row.atMs > alpha[1].atMs).length)
+    for (const row of [...market.people(), ...market.people().map(item => market.person(item.id))]) {
+      expect(["emailState", "persona", "role"].filter(name => name in (row ?? {}))).toEqual([])
+    }
+    expect([market.person(market.people()[4].email.toUpperCase())?.id, market.company(market.companies()[3].name)?.id]).toEqual([market.people()[4].id, market.companies()[3].id])
+  })
+})
+
+const tracked = (origin: string) => '<img alt="" src="' + origin + '/pixel.gif?m=1&amp;v=2"><a href="' + origin + "/go\">Read</a><a href='https://field-notes.example/'>Site</a>" +
+  '<img src="https://127.0.0.1.field-notes.example/x.gif"><a href="http://user@127.0.0.1/secret">No</a><p>Reply STOP to opt out.</p>'
+it.effect("Delivered markup is fetched by scanners, proxies and people, and only from this machine", () => effect {
+  const profiles = new Map<string, Set<string>>()
+  for (let seed = 0; seed < 60; seed++) {
+    const market = createMarket(small(seed))
+    email(market, buyer.email, { html: tracked("http://127.0.0.1:4100") })
+    const { events, fetches } = market.advance(9 * dayMs)
+    const delivered = events[0].atMs
+    try check(() => {
+      for (const row of fetches) {
+        const known = profiles.get(row.profile) ?? new Set()
+        profiles.set(row.profile, known.add(row.url))
+        if (row.profile === "scanner") expect(row.atMs - delivered).toBeLessThan(10_000)
+        if (row.profile === "proxy") expect(row.atMs - delivered).toBeLessThan(120_000)
+        if (row.profile === "open" || row.profile === "click") {
+          const { hour } = localTime(row.atMs, buyer.timeZone)
+          expect(row.atMs - delivered).toBeGreaterThan(5 * 60_000)
+          expect(hour >= 7 && hour <= 21).toBe(true)
+        }
+      }
+    })
+  }
+  const pixel = "http://127.0.0.1:4100/pixel.gif?m=1&v=2", link = "http://127.0.0.1:4100/go"
+  try check(() => expect(Object.fromEntries([...profiles].map(([profile, urls]) => [profile, [...urls].toSorted()])))
+    .toEqual({ scanner: [link, pixel], proxy: [pixel], open: [pixel], click: [link] }))
+})
+
+it.effect("Two hundred seeded walks never break the market's rules", () => effect {
+  const problems: string[] = []
+  let answers = 0
+  const kinds = ["send", "send", "send", "invite", "follow", "message", "comment", "book", "call", "advance", "advance", "advance"] as const
+  for (let seed = 0; seed < 200; seed++) {
+    const scenario = generateScenario({ seed, companies: 5, kind: scenarioKinds[seed % 4] })
+    const market = createMarket(scenario)
+    const blame = (why: string) => { problems.push("seed " + seed + ": " + why) }
+    const pending = new Set<string>()
+    for (let step = 0; step < 60; step++) {
+      const mark = (label: string) => markOf(seed, "walk", step, label)
+      const person = scenario.people[mark("person") % scenario.people.length]
+      const account = pick(mark("account"), ["one@field-notes.example", "two@field-notes.example"])
+      const action = pick(mark("action"), kinds)
+      const base = { account, subject: "Walk", text: pick(mark("copy"), [pitch, "Buy now.", "Hello " + person.title]) }
+      const known = market.inbox(account).at(-1)
+      if (action === "advance") market.advance(mark("hours") % (60 * hourMs))
+      else if (action === "send") market.touch({ ...base, channel: "email", kind: "send", to: known && mark("answer") % 3 === 0 ? known.from : person.email,
+        ...known && mark("answer") % 3 === 0 ? { threadId: known.threadId } : {} })
+      else if (action === "book" || action === "call") market.touch({ ...base, channel: action === "book" ? "meeting" : "call", kind: action === "book" ? "book" : "send", to: person.id })
+      else {
+        const channel: Channel = action === "invite" || mark("channel") % 2 ? "linkedin" : "x"
+        const receipt = market.touch({ ...base, channel, kind: action, to: person.id })
+        if (action === "invite") {
+          const key = account + person.id
+          const settled = market.timeline().some(row => row.account === account && row.personId === person.id && (row.type === "accept" || row.type === "decline"))
+          if (receipt.accepted && pending.has(key) && !settled) blame("invited twice")
+          if (receipt.accepted) pending.add(key)
+        }
+      }
+    }
+    market.advance(40 * dayMs)
+    const timeline = market.timeline()
+    const zones = new Map(scenario.people.map(row => [row.id, row.timeZone] as const))
+    const sent = new Map(market.sent("one@field-notes.example").concat(market.sent("two@field-notes.example")).map(row => [row.messageId, row] as const))
+    const silenced = new Set<string>(), bounced = new Set<string>(), delivered = new Set<string>()
+    let clock = 0
+    for (const row of timeline) {
+      if (row.atMs < clock) blame("time went backwards")
+      clock = row.atMs
+      if (row.type === "delivered") delivered.add(row.threadId)
+      const human = ["reply", "stop", "booking", "auto-reply", "accept", "follow-back", "spam-report"].includes(row.type)
+      if (human && silenced.has(row.personId ?? "")) blame(row.type + " after STOP")
+      if (human && row.channel === "email") {
+        answers++
+        if (!delivered.has(row.threadId)) blame(row.type + " before delivery")
+        if (bounced.has(row.to)) blame(row.type + " after a bounce")
+      }
+      const { hour } = localTime(row.atMs, zones.get(row.personId ?? "") ?? "UTC")
+      if (human && row.type !== "auto-reply" && (hour < 8 || hour > 20)) blame(row.type + " at " + hour)
+      if (row.message) {
+        const origin = sent.get(row.message.inReplyTo ?? "")
+        if (origin?.account !== row.message.account || origin.threadId !== row.message.threadId || !row.message.references.includes(origin.messageId)) blame("broken thread")
+      }
+      if (row.type === "stop" || row.type === "spam-report") silenced.add(row.personId ?? "")
+      if (row.type === "bounce") bounced.add(row.to)
+    }
+    if (market.inbox("one@field-notes.example").some(row => row.account !== "one@field-notes.example")) blame("mixed inboxes")
+  }
+  try check(() => {
+    expect(problems.slice(0, 20)).toEqual([])
+    expect(answers).toBeGreaterThan(500)
+  })
+}, 30000)
+
+type Body = Record<string, unknown>
+it.live("The control server moves the clock, fetches tracked links here, reports breaches and serves only this machine", () => scoped(effect {
+  const hits: string[] = []
+  const collector = try listen(hit => {
+    hits.push(hit.path)
+    return hit.path === "/go" ? { status: 302, headers: { location: "https://field-notes.example/" } } : { status: 200 }
+  })
+  const service = try acquireRelease(tryPromise(() => startWorldService(createMarket(small(3)))), server => promise(() => server.close()))
+  const call = effect (path: string, body?: Body, status = 200) => {
+    const response = try http(service.origin + path, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : undefined)
+    const data = try readJson(response)
+    try check(() => expect(response.status, path + " " + JSON.stringify(data)).toBe(status))
+    return data
+  }
+  const { market } = service
+  email(market, buyer.email, { html: tracked(collector.url("")) })
+  const moved = try call("/__control/clock", { advance_ms: 5 * dayMs })
+  const health = try call("/health"), clock = try call("/__control/clock")
+  const timeline = try call("/__control/timeline"), truth = try call("/__control/truth"), breaches = try call("/__control/violations")
+  const inbox = try call("/__control/inbox?account=" + encodeURIComponent(seller)), empty = try call("/__control/inbox?account=other%40field-notes.example")
+  try check(() => {
+    expect([health, clock.now_ms, moved.now_ms]).toEqual([{ service: "world" }, market.now(), market.now()])
+    expect(moved.fetches.length).toBeGreaterThan(0)
+    expect(hits).toEqual(moved.fetches.map((row: { url: string }) => row.url.slice(collector.url("").length)))
+    expect(moved.fetches.every((row: { url: string; status: number }) => row.status === (row.url.endsWith("/go") ? 302 : 200))).toBe(true)
+    expect(timeline.timeline).toEqual(market.timeline())
+    expect(truth.people[0]).toMatchObject({ persona: "eager", emailState: "valid" })
+    expect(breaches.violations).toEqual([])
+    expect([inbox.messages, inbox.sent.length, empty.messages]).toEqual([market.inbox(seller), 1, []])
+  })
+  const fault = try call("/__control/faults", { kind: "throttle", rate: 1 })
+  try check(() => {
+    expect(fault.fault).toMatchObject({ kind: "throttle", fromMs: market.now() })
+    expect(email(market)).toEqual({ accepted: false, reason: "throttle" })
+  })
+  const seeded = try call("/__control/reset", { seed: 9, kind: "fundraising", companies: 6 })
+  const repeated = try call("/__control/reset", {})
+  const given = try call("/__control/reset", { scenario: small(4) })
+  try check(() => {
+    expect(seeded).toMatchObject({ seed: 9, kind: "fundraising", companies: 6 })
+    expect(repeated).toEqual(seeded)
+    expect([given.companies, given.people, market.timeline()]).toEqual([1, 2, []])
+  })
+  for (const [path, body] of [["clock", { advance_ms: -1 }], ["clock", {}], ["clock", { advance_ms: 1.5 }], ["reset", { seed: -1 }], ["reset", { scenario: {} }],
+    ["reset", { seed: 1, scenario: small(1) }], ["reset", { extra: 1 }], ["faults", { kind: "meteor" }], ["faults", { kind: "throttle", toMs: 1 }]] as const) {
+    try call("/__control/" + path, body, 400)
+  }
+  try call("/__control/inbox", undefined, 400)
+  try call("/__control/unknown", undefined, 404)
+  const blocked: number[] = []
+  const strangers: [string, string][] = [["host", "field-notes.example"], ["origin", "https://field-notes.example"], ["origin", service.origin], ["cookie", "a=b"]]
+  for (const [name, value] of strangers) {
+    const headers = { [name]: value }
+    blocked.push((try raw(service.origin + "/__control/truth", { headers })).status)
+  }
+  try check(() => {
+    expect(blocked).toEqual([400, 400, 403, 403])
+    expect([market.now(), market.timeline(), market.truth().seed]).toEqual([small(4).startMs, [], 4])
+  })
+}), 60000)
+
+it.live("Every market twin in the suite reads or reaches the same people, on the same clock", () => scoped(effect {
+  const market = createMarket(small(3))
+  const suite = try acquireRelease(tryPromise(() => startGtmSuite(undefined, market)), running => promise(() => running.close()))
+  const { endpoints } = suite
+  const call = effect (url: string, headers: Record<string, string> = {}, body?: Body | URLSearchParams) => {
+    const form = body instanceof URLSearchParams
+    const response = try http(url, { method: body ? "POST" : "GET", headers: { ...headers, ...(body && !form ? { "content-type": "application/json" } : {}) },
+      ...(body ? { body: form ? body : JSON.stringify(body) } : {}) })
+    const text = try readText(response)
+    return { status: response.status, text, body: /json/.test(response.headers.get("content-type") ?? "") && text ? try parse(text) : {} }
+  }
+  const token = (name: string) => ({ authorization: "Bearer rehearsal-" + name })
+  const found = [
+    try call(endpoints.apollo + "/api/v1/people/match", { "x-api-key": "sim-apollo-api-key" }, { email: buyer.email }),
+    try call(endpoints.enrichment + "/v5/company/enrich?website=tamsel.example", { "x-api-key": "sim-pdl-api-key" }),
+    try call(endpoints.verifier + "/v2/domain-search?domain=tamsel.example&api_key=sim-hunter-api-key"),
+    try call(endpoints.discovery_pages + "/crunchbase?q=tamsel"),
+  ]
+  try check(() => { for (const row of found) expect(row.text).toContain("Tamsel Freight") })
+
+  const steps: string[][] = []
+  const acting = effect <E>(name: string, act: () => ({ status: number; text: string }!E)) => {
+    const before = market.timeline().length
+    const done = try act()
+    steps.push([name, String(done.status < 300 || done.text), ...market.timeline().slice(before).filter(row => row.type === "touch").map(row => row.channel)])
+  }
+  try acting("engagement", () => call(endpoints.engagement + "/interactions", { authorization: "Bearer engagement-fixture" },
+    { key: "a".repeat(64), product: "demo", account: "desk", profile: "@studio", channel: "x", kind: "follow", target: "@ada_norwick" }))
+  const letter = ["From: studio@field-notes.example", "To: hugo@tamsel.example", "Subject: Radio outages", "Message-ID: <suite@field-notes.example>",
+    "Date: Mon, 05 Jan 2026 17:00:00 GMT", "MIME-Version: 1.0", "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", toText(toBytes(pitch), "base64")].join("\r\n")
+  try acting("mail", () => call(endpoints.mail + "/gmail/v1/users/me/messages/send", token("gmail-send"), { raw: toText(toBytes(letter), "base64url") }))
+  const now = new Date()
+  const release = String(now.getUTCFullYear()) + String(now.getUTCMonth() + 1).padStart(2, "0")
+  const member = { ...token("linkedin"), "x-restli-protocol-version": "2.0.0", "linkedin-version": release }
+  try acting("professional", () => call(endpoints.professional + "/v2/invitations", member,
+    { invitee: "urn:li:email:" + buyer.email }))
+  const { body: { data: { id } } } = try call(endpoints.social + "/2/users/by/username/ada_norwick", token("x"))
+  try acting("social", () => call(endpoints.social + "/2/users/101/following", token("x"), { target_user_id: id }))
+  try acting("marketing", () => call(endpoints.marketing + "/action/email/message", {}, new URLSearchParams({
+    productId: "demo", accountId: "operator", id: "first", target: buyer.email, subject: "Radio outages", body: pitch, amountCents: "0" })))
+  const calendly = token("calendly")
+  const { body: { resource: host } } = try call(endpoints.booking + "/users/me", calendly)
+  const { body: { collection: [kind] } } = try call(endpoints.booking + "/event_types?user=" + encodeURIComponent(host.uri), calendly)
+  const day = (n: number) => new Date(market.now() + n * dayMs).toISOString()
+  const { body: { collection: [slot] } } = try call(endpoints.booking + "/event_type_available_times?event_type=" + encodeURIComponent(kind.uri) + "&start_time=" + day(1) + "&end_time=" + day(5), calendly)
+  try acting("booking", () => call(endpoints.booking + "/invitees", calendly,
+    { event_type: kind.uri, start_time: slot.start_time, invitee: { name: buyer.name, email: buyer.email, timezone: buyer.timeZone } }))
+  try check(() => expect(steps).toEqual([["engagement", "true", "x"], ["mail", "true", "email"], ["professional", "true", "linkedin"], ["social", "true", "x"],
+    ["marketing", "true", "email"], ["booking", "true", "meeting"]]))
+
+  const clocks = ["booking", "instantly", "mail", "marketing", "professional", "smartlead", "world"] as const
+  const shared = new Set<string>(clocks)
+  const moved = market.now() + hourMs
+  try call(endpoints.world + "/__control/clock", {}, { advance_ms: hourMs })
+  for (const name of clocks) {
+    const clock = try call(endpoints[name] + "/__control/clock", name === "professional" ? member : {})
+    try check(() => expect(clock.body, name).toEqual({ now_ms: moved }))
+  }
+  for (const [name, origin] of Object.entries(endpoints)) {
+    for (const path of ["truth", "timeline", "inbox?account=" + encodeURIComponent(seller)]) {
+      const hidden = try call(origin + "/__control/" + path, name === "professional" ? member : {})
+      try check(() => name === "world" ? expect(hidden.status, name).toBe(200) : expect(shared.has(name) ? [404] : [400, 401, 404], name + " " + path).toContain(hidden.status))
+    }
+  }
+}), 60000)
+
+it.live("The suite refuses a social twin that leaves out the shared market, and stops what it had started", () => effect {
+  const alone: typeof startSocialEmulator = (port, retain, posts, second, third, fourth) => startSocialEmulator(port, retain, posts, second, third, fourth)
+  const refused = tryPromise({ try: () => startGtmSuite(alone, createMarket(small(3))), catch: cause => String(cause) }) catch (why) => why
+  try check(() => expect(refused).toContain("must use the suite's market"))
+})

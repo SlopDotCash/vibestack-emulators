@@ -1,6 +1,8 @@
+import type { Channel } from "../../world/scenario.vibe";
 import { jsonText, sha256 } from "./web.host.ts";
 
-export type BrowserScenario = "positive" | "negative" | "stop" | "bounce" | "silent" | "timeout" | "takeover" | "reject";
+export const scenarios = ["silent", "positive", "negative", "stop", "bounce", "timeout", "takeover", "reject"] as const;
+export type BrowserScenario = typeof scenarios[number];
 export type AccountState = "ready" | "expired" | "challenge" | "locked" | "throttled";
 
 export type BrowserAction = {
@@ -28,7 +30,12 @@ export type BrowserOutcome = {
 };
 
 export const story = 'spec/index.md, "Story: Participate on a site"';
-export const scenarios: readonly BrowserScenario[] = ["silent", "positive", "negative", "stop", "bounce", "timeout", "takeover", "reject"];
+const mailed = ["email", "newsletter", "podcast", "press", "partners", "referral", "creators", "vc", "sales"];
+const social = ["linkedin", "x", "instagram", "tiktok", "facebook"] as const;
+export function laneOf(channel: string): Channel | undefined {
+  return mailed.includes(channel) ? "email" : social.find(name => name === channel);
+}
+export const profileKinds = ["follow", "like", "connect"];
 export const accountStates: readonly AccountState[] = ["ready", "expired", "challenge", "locked", "throttled"];
 
 type Surface = { label: string; url: string; instructions: string };
@@ -92,6 +99,9 @@ export const forms = new Map([
   ["post", ["Publish post", "Audience", "Post"]],
   ["reply", ["Send reply", "Conversation", "Reply"]],
   ["comment", ["Post comment", "Thread", "Comment"]],
+  ["follow", ["Follow", "Profile", "Note"]],
+  ["like", ["Like post", "Post", "Note"]],
+  ["connect", ["Send invitation", "Profile", "Note"]],
   ["edit", ["Save changes", "Original receipt or action ID", "Replacement"]],
   ["archive", ["Archive", "Original receipt or action ID", "Reason"]],
   ["submit", ["Submit for review", "Destination", "Submission"]],
@@ -114,7 +124,9 @@ export function validateAction(action: BrowserAction): string | undefined {
   if (action.channel === "hackernews" && action.kind !== "research") return "Hacker News is read-only";
   if (![action.id, action.productId, action.accountId, action.target].every(field =>
     typeof field === "string" && field.trim() && field.length <= 512 && !/[\p{Cc}\p{Cs}]/u.test(field))) return "Invalid identity or target";
-  if (typeof action.body !== "string" || !action.body.trim() || action.body.length > 24000 || action.body.includes("\0") || /\p{Cs}/u.test(action.body)) return "Invalid action copy";
+  if (profileKinds.includes(action.kind) && (!social.some(name => name === action.channel) ||
+    (action.kind === "connect" && !["linkedin", "facebook"].includes(action.channel)))) return "This channel has no such action";
+  if (typeof action.body !== "string" || (!action.body.trim() && !profileKinds.includes(action.kind)) || action.body.length > 24000 || action.body.includes("\0") || /\p{Cs}/u.test(action.body)) return "Invalid action copy";
   if (action.subject !== undefined && (typeof action.subject !== "string" || action.subject.length > 512 || /[\p{Cc}\p{Cs}]/u.test(action.subject))) return "Invalid subject";
   if (action.scenario !== undefined && !scenarios.includes(action.scenario)) return "Unknown rehearsal scenario";
   const amount = action.amountCents ?? 0;

@@ -1,0 +1,632 @@
+// spec/index.md, "Story: Rehearse a market"
+import { expect, it } from "@effect/vitest"
+import { startInstantlyEmulator } from "../emulators/gtm/api/instantly-emulator.vibe"
+import { startMailEmulator } from "../emulators/gtm/api/mail-emulator.vibe"
+import { startSmartleadEmulator } from "../emulators/gtm/api/smartlead-emulator.vibe"
+import { createMarket, localTime, type Market } from "../emulators/world/market.vibe"
+import { dayMs, defaultScenario, generateScenario, hourMs, type Company, type Person, type Scenario } from "../emulators/world/scenario.vibe"
+import { http, listen, raw, readJson } from "./journeys.vibe"
+import { toBytes, toText } from "./journeys.host.ts"
+
+const check = (assertion: () => void) => Effect.try(assertion)
+const studio = "studio@field-notes.example"
+const other = "ops@field-notes.example"
+const footer = " Reply STOP to opt out."
+const startMs = Date.UTC(2026, 0, 5, 14)
+
+const firm: Company = {
+  id: "firm", name: "Tamsel Freight", domain: "tamsel.example", industry: "freight", employees: 300, value: 36000, segment: "small", stage: "private",
+  city: "New York", state: "New York", country: "United States", founded: 2001, emailPattern: "first", catchAll: false, mx: "mx.tamsel.example", signals: [],
+}
+const people = ["ada", "hugo", "iris", "joel", "kira", "liam"].map((name, n): Person => ({
+  id: name, companyId: "firm", name: name[0].toUpperCase() + name.slice(1) + " Norwick", title: "Operations Director", seniority: "director", city: "New York",
+  role: n ? "user" : "buyer", reportsTo: n ? "ada" : null, email: name + "@tamsel.example", emailState: "valid", reportedEmailState: "verified",
+  phone: "+1212555010" + String(n), handles: { linkedin: name + "-norwick" }, timeZone: "America/New_York", persona: "silent",
+}))
+const small = (edits: Record<string, Partial<Person>> = {}, seed = 3): Scenario => ({
+  seed, startMs, kind: "enterprise", companies: [firm], people: people.map(row => ({ ...row, ...edits[row.id] })), history: [], faults: [],
+})
+
+type Json = { method?: string; body?: unknown; token?: string; status?: number }
+function client(origin: string, token?: string) {
+  return effect (path: string, { method, body, token: given = token, status = 200 }: Json = {}) => {
+    const response = try http(origin + path, {
+      method: method ?? (body === undefined ? "GET" : "POST"), headers: { ...(given ? { authorization: "Bearer " + given } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    const data = try readJson(response)
+    try check(() => expect(response.status, path + " " + JSON.stringify(data).slice(0, 400)).toBe(status))
+    return data
+  }
+}
+const rulesOf = (market: Market) => market.violations().map(row => row.rule)
+const advance = (call: ReturnType<typeof client>, ms: number) => call("/__control/clock", { body: { advance_ms: ms } })
+
+const encode = (text: string) => toText(toBytes(text), "base64url")
+const base64 = (text: string) => toText(toBytes(text), "base64")
+const plain = (to: string, id: string, { from = studio, subject = "Radio outages", text = "How do you track radio outages?" + footer, extra = [] as string[] } = {}) =>
+  encode(["From: " + from, "To: " + to, "Date: Mon, 05 Jan 2026 14:00:00 GMT", "Subject: " + subject, "Message-ID: <" + id + "@field-notes.example>", "MIME-Version: 1.0",
+    "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", ...extra, "", base64(text)].join("\r\n"))
+const mixed = (to: string, n: number, html: string) => encode(["From: " + studio, "To: " + to, "Date: Mon, 05 Jan 2026 14:00:00 GMT", "Subject: Depot radios", "Message-ID: <t" + String(n) + "@field-notes.example>",
+  "MIME-Version: 1.0", 'Content-Type: multipart/alternative; boundary="b1"', "", "--b1", "Content-Type: text/plain; charset=UTF-8", "", "Hello" + footer,
+  "--b1", "Content-Type: text/html; charset=UTF-8", "Content-Transfer-Encoding: base64", "", base64(html), "--b1--", ""].join("\r\n"))
+type Message = { labelIds: string[]; payload: { mimeType: string; headers: { name: string; value: string }[]; parts: { body: { data: string } }[] } }
+const events = <T>(rows: string[]) => Effect.try((): T[] => rows.map(row => JSON.parse(row)))
+const headersOf = (message: Message): Record<string, string> =>
+  Object.fromEntries(message.payload.headers.map(({ name, value }) => [name.toLowerCase(), value]))
+const bodyOf = (part: { body: { data: string } }) => toText(toBytes(part.body.data, "base64url"))
+const base = "/gmail/v1/users/me/"
+
+const mail = (scenario: Scenario) => acquireRelease(tryPromise(() => startMailEmulator(studio, 0, createMarket(scenario))), server => promise(() => server.close()))
+const instantly = (market: Market) => acquireRelease(tryPromise(() => startInstantlyEmulator(0, market)), server => promise(() => server.close()))
+const smartlead = (market: Market) => acquireRelease(tryPromise(() => startSmartleadEmulator(0, market)), server => promise(() => server.close()))
+
+it.live("A Gmail reply arrives only after the clock moves, in the sent thread, and only the sending account sees it", () => scoped(effect {
+  const service = try mail(small())
+  const { market } = service
+  const gmail = client(service.origin, "rehearsal-gmail")
+  const deliver = (body: object, status = 200, account = "") => gmail(base + "messages/send", { body, status, token: "rehearsal-gmail-send" + account })
+  const start = try gmail(base + "profile")
+  const nothing = try gmail(base + "messages?q=in%3Ainbox")
+  try deliver({ raw: plain("ada@tamsel.example", "one") }, 401, "x")
+  market.force("ada@tamsel.example", "positive")
+  try gmail(base + "messages/send", { body: { raw: plain("ada@tamsel.example", "one") }, status: 404 })
+  try check(() => expect(market.sent(studio)).toEqual([]))
+  const sent = try deliver({ raw: plain("ada@tamsel.example", "one") })
+  const early = try gmail(base + "messages?q=in%3Ainbox")
+  try check(() => {
+    expect([start.messagesTotal, nothing, early]).toEqual([0, { resultSizeEstimate: 0 }, { resultSizeEstimate: 0 }])
+    expect(market.sent(studio)).toMatchObject([{ id: sent.id, threadId: sent.threadId, messageId: "<one@field-notes.example>", to: "ada@tamsel.example", text: "How do you track radio outages?" + footer }])
+  })
+  try advance(client(service.origin), 2 * dayMs)
+  const inbox = try gmail(base + "messages?q=" + encodeURIComponent("in:inbox from:ada@tamsel.example newer_than:3d is:unread"))
+  const reply = try gmail(base + "messages/" + inbox.messages[0].id + "?format=full")
+  const only = try gmail(base + "messages/" + inbox.messages[0].id + "?format=metadata&metadataHeaders=In-Reply-To")
+  const fields = headersOf(reply)
+  const byId = try gmail(base + "messages?q=" + encodeURIComponent("rfc822msgid:" + fields["message-id"]))
+  const thread = try gmail(base + "threads/" + sent.threadId)
+  const threads = try gmail(base + "threads?q=in%3Ainbox")
+  try check(() => {
+    expect(inbox).toMatchObject({ messages: [{ threadId: sent.threadId }], resultSizeEstimate: 1 })
+    expect(reply).toMatchObject({ threadId: sent.threadId, labelIds: ["UNREAD", "INBOX"], internalDate: String(market.inbox(studio)[0].atMs) })
+    expect(fields).toMatchObject({ from: "ada@tamsel.example", to: studio, subject: "Re: Radio outages", "in-reply-to": "<one@field-notes.example>", references: "<one@field-notes.example>" })
+    expect(only.payload.headers).toEqual([{ name: "In-Reply-To", value: "<one@field-notes.example>" }])
+    expect(bodyOf(reply.payload)).toBe(market.inbox(studio)[0].text)
+    expect(reply.snippet.length).toBeGreaterThan(5)
+    expect(JSON.stringify(reply)).not.toContain('"kind"')
+    expect(byId.messages).toEqual([{ id: reply.id, threadId: sent.threadId }])
+    expect(thread.messages.map((row: { labelIds: string[] }) => row.labelIds)).toEqual([["SENT"], ["UNREAD", "INBOX"]])
+    expect(threads.threads).toMatchObject([{ id: sent.threadId }])
+  })
+  for (const query of ["from:hugo", "older_than:3d", "is:read in:inbox", "in:inbox -from:ada", "subject:other", "before:2026/01/05"]) {
+    const none = try gmail(base + "messages?q=" + encodeURIComponent(query))
+    try check(() => expect(none, query).toEqual({ resultSizeEstimate: 0 }))
+  }
+  for (const query of ["has:attachment", "in:nowhere", "a OR b", "newer_than:soon"]) try gmail(base + "messages?q=" + encodeURIComponent(query), { status: 400 })
+  const added = try gmail(base + "history?startHistoryId=" + start.historyId + "&historyTypes=messageAdded")
+  const last = try gmail(base + "history?startHistoryId=" + added.historyId)
+  try check(() => {
+    expect(added.history.map((row: { messagesAdded: { message: { id: string } }[] }) => row.messagesAdded[0].message.id)).toEqual([sent.id, reply.id])
+    expect(last).toEqual({ historyId: added.historyId })
+  })
+  try gmail(base + "history?startHistoryId=0", { status: 404 })
+  try gmail(base + "history", { status: 400 })
+  const mine = { token: "rehearsal-gmail/" + other }
+  const profile = try gmail(base + "profile", mine)
+  const separate = try gmail(base + "messages", mine)
+  try gmail(base + "messages/" + reply.id, { ...mine, status: 404 })
+  try gmail(base + "profile", { token: "rehearsal-gmail/someone@mail.invalid.com", status: 401 })
+  try gmail(base + "profile", { token: "rehearsal-gmail-send", status: 401 })
+  try gmail(base + "profile", { token: "rehearsal-gmailx", status: 401 })
+  try deliver({ raw: plain("hugo@tamsel.example", "two", { from: other }) }, 200, "/" + other)
+  try deliver({ raw: plain("hugo@tamsel.example", "three") }, 400, "/" + other)
+  try check(() => {
+    expect([profile.emailAddress, separate]).toEqual([other, { resultSizeEstimate: 0 }])
+    expect([market.sent(studio).length, market.sent(other).length]).toEqual([1, 1])
+  })
+  const follow = ["In-Reply-To: " + fields["message-id"], "References: <one@field-notes.example> " + fields["message-id"]]
+  const next = try deliver({ raw: plain("ada@tamsel.example", "four", { subject: "Re: Radio outages", extra: follow }), threadId: sent.threadId })
+  const apart = try deliver({ raw: plain("ada@tamsel.example", "five", { subject: "Another matter", extra: follow }) })
+  try deliver({ raw: plain("ada@tamsel.example", "six"), threadId: "ffffffffffffffff" }, 404)
+  try deliver({ raw: plain("ada@tamsel.example", "seven", { extra: ["X-Extra: yes"] }) }, 400)
+  try check(() => {
+    expect(next.threadId).toBe(sent.threadId)
+    expect(apart.threadId).not.toBe(sent.threadId)
+  })
+  market.fault("throttle")
+  try deliver({ raw: plain("kira@tamsel.example", "eight") }, 429)
+  market.reset()
+  const cleared = try gmail(base + "profile")
+  try gmail(base + "history?startHistoryId=" + start.historyId, { status: 404 })
+  try check(() => expect([cleared.messagesTotal, Number(cleared.historyId) > Number(added.historyId)]).toEqual([0, true]))
+}), 60000)
+
+it.live("An HTML draft that is sent keeps its markup, so it is fetched like a direct send", () => scoped(effect {
+  const collector = try listen(() => ({ status: 200 }))
+  const html = '<p>Hello' + footer + '</p><a href="' + collector.url("/go") + '">Read</a><img src="' + collector.url("/pixel") + '">'
+  const rounds: string[][] = []
+  for (const drafted of [false, true]) {
+    const service = try mail(small({ ada: { persona: "eager" } }, 5))
+    const control = client(service.origin), gmail = client(service.origin, "rehearsal-gmail")
+    const raw = mixed("ada@tamsel.example", 1, html)
+    if (drafted) {
+      const draft = try gmail(base + "drafts", { body: { message: { raw } } })
+      try control("/__control/drafts/send", { body: { id: draft.id } })
+      const broken = encode("To: ada@tamsel.example\r\nSubject: Radios\r\nContent-Type: multipart/alternative; boundary=b1\r\n\r\nno parts")
+      const second = try gmail(base + "drafts", { body: { message: { raw: broken } } })
+      try control("/__control/drafts/send", { body: { id: second.id }, status: 400 })
+    } else try gmail(base + "messages/send", { token: "rehearsal-gmail-send", body: { raw } })
+    const { fetches } = try advance(control, 5 * dayMs)
+    try check(() => expect(service.market.sent(studio)).toMatchObject([{ html, text: "Hello" + footer }]))
+    rounds.push(try Effect.try(() => fetches.map((row: { profile: string; url: string }) => row.profile + " " + row.url)))
+  }
+  try check(() => {
+    expect(rounds[0].length).toBeGreaterThan(2)
+    expect(rounds[1].toSorted()).toEqual(rounds[0].toSorted())
+  })
+}), 60000)
+
+it.live("A bounce, a delay and an away note reach Gmail as the reports a mail server sends", () => scoped(effect {
+  const service = try mail(small({ ada: { emailState: "invalid" }, hugo: { emailState: "full" }, iris: { persona: "away" } }))
+  const gmail = client(service.origin, "rehearsal-gmail")
+  const threads: string[] = []
+  for (const name of ["ada", "hugo", "iris"]) {
+    threads.push((try gmail(base + "messages/send", { token: "rehearsal-gmail-send", body: { raw: plain(name + "@tamsel.example", name) } })).threadId)
+  }
+  try advance(client(service.origin), 60_000 * 5)
+  const read = effect (thread: string) => {
+    const { messages } = try gmail(base + "threads/" + thread + "?format=full")
+    return try Effect.try((): Message[] => messages.slice(1))
+  }
+  const [bounce] = try read(threads[0])
+  const [delay] = try read(threads[1])
+  const [away] = try read(threads[2])
+  try check(() => {
+    expect(headersOf(bounce)).toMatchObject({ "x-failed-recipients": "ada@tamsel.example", "auto-submitted": "auto-replied", "in-reply-to": "<ada@field-notes.example>" })
+    expect(headersOf(bounce).from).toMatch(/^mailer-daemon@/)
+    expect(bounce.payload.mimeType).toBe("multipart/report")
+    expect(bodyOf(bounce.payload.parts[1])).toMatch(/Final-Recipient: rfc822; ada@tamsel\.example\nAction: failed\nStatus: 5\.1\.1/)
+    expect(bodyOf(delay.payload.parts[1])).toMatch(/Action: delayed\nStatus: 4\.2\.2/)
+    expect(headersOf(away)).toMatchObject({ "auto-submitted": "auto-replied", from: "iris@tamsel.example", "in-reply-to": "<iris@field-notes.example>" })
+  })
+  try advance(client(service.origin), 4 * dayMs)
+  const later = [...try read(threads[1]), ...try read(threads[0]), ...try read(threads[2])]
+  try check(() => {
+    expect(later.length).toBeGreaterThan(2)
+    for (const message of later) {
+      const fields = headersOf(message)
+      expect(fields.references.split(" ").at(-1), fields.subject).toBe(fields["in-reply-to"])
+    }
+  })
+}), 60000)
+
+it.effect("A message after a delay notice names its parent last in References", () => effect {
+  let bounced = 0
+  for (let seed = 1; seed <= 40; seed++) {
+    const market = createMarket(small({ hugo: { emailState: "full", persona: "eager" } }, seed))
+    market.touch({ channel: "email", kind: "send", account: studio, to: "hugo@tamsel.example", subject: "Operations radios", text: "How do you track outages?" + footer, messageId: "<one@field-notes.example>" })
+    market.advance(9 * dayMs)
+    const rows = market.inbox(studio)
+    bounced += rows.filter(row => row.kind === "bounce").length
+    try check(() => {
+      expect(rows[0].kind).toBe("delay")
+      expect(rows.map(row => row.references.at(-1))).toEqual(rows.map(row => row.inReplyTo))
+    })
+  }
+  try check(() => expect(bounced).toBeGreaterThan(0))
+})
+
+it.live("The draft capability never sends: the owner sends the draft and its answer joins the draft's thread", () => scoped(effect {
+  const service = try mail(small())
+  const control = client(service.origin), gmail = client(service.origin, "rehearsal-gmail")
+  const draft = try gmail(base + "drafts", { body: { message: { raw: encode("To: ada@tamsel.example\r\nSubject: Radio outages\r\nMessage-ID: <draft@field-notes.example>\r\n\r\nHow do you track outages?" + footer) } } })
+  const listed = try gmail(base + "messages?q=in%3Adrafts")
+  try gmail(base + "messages/send", { body: { raw: "eA" }, status: 404 })
+  try advance(control, dayMs)
+  try check(() => {
+    expect(listed.messages).toEqual([{ id: draft.message.id, threadId: draft.message.threadId }])
+    expect(service.market.sent(studio)).toEqual([])
+  })
+  try control("/__control/outcomes", { body: { to: "ada@tamsel.example", outcome: "positive" } })
+  try control("/__control/drafts/send", { body: { id: "r-none" }, status: 404 })
+  const sent = try control("/__control/drafts/send", { body: { id: draft.id } })
+  try control("/__control/drafts/send", { body: { id: draft.id }, status: 404 })
+  try advance(control, 2 * dayMs)
+  const thread = try gmail(base + "threads/" + draft.message.threadId + "?format=metadata")
+  const strange = try raw(service.origin + "/__control/truth", { headers: { origin: "https://field-notes.example" } })
+  try check(() => {
+    expect(thread.messages.map((row: { labelIds: string[] }) => row.labelIds)).toEqual([["SENT"], ["UNREAD", "INBOX"]])
+    expect([thread.messages[0].id, headersOf(thread.messages[1])["in-reply-to"]]).toEqual([sent.id, "<draft@field-notes.example>"])
+    expect(strange.status).toBe(400)
+  })
+}), 60000)
+
+it.live("A history message keeps its Gmail place whatever its id looks like, and a full message names its parts", () => scoped(effect {
+  const past = (id: string, n: number) => ({ id, account: studio, channel: "email" as const, threadId: "past-" + String(n), messageId: "<past-" + String(n) + "@tamsel.example>", inReplyTo: null, references: [],
+    from: "ada@tamsel.example", to: studio, subject: "Re: Radios", text: "Yes, I am interested.", atMs: startMs - n * hourMs, kind: "reply" as const })
+  const uuid = "8c1f2d3e-0a1b-4c2d-8e3f-4a5b6c7d8e9f"
+  const service = try mail({ ...small({ ada: { emailState: "invalid" } }), history: [past(uuid, 2), past("plain-id", 1)] })
+  const gmail = client(service.origin, "rehearsal-gmail")
+  const inbox = try gmail(base + "messages?q=in%3Ainbox")
+  const read = try gmail(base + "messages/" + uuid)
+  const sent = try gmail(base + "messages/send", { token: "rehearsal-gmail-send", body: { raw: plain("ada@tamsel.example", "one") } })
+  try advance(client(service.origin), hourMs)
+  const thread = try gmail(base + "threads/" + sent.threadId)
+  const fixtures = try mail(defaultScenario)
+  const held = try client(fixtures.origin, "rehearsal-gmail")(base + "messages")
+  try check(() => {
+    expect(inbox.messages.map((row: { id: string }) => row.id)).toEqual(["plain-id", uuid])
+    expect(read.payload).toMatchObject({ partId: "", filename: "", mimeType: "text/plain" })
+    expect(thread.messages[1].payload).toMatchObject({ partId: "", filename: "", parts: [{ partId: "0", filename: "", mimeType: "text/plain" }, { partId: "1", filename: "", mimeType: "message/delivery-status" }] })
+    expect(held).toEqual({ resultSizeEstimate: 0 })
+  })
+}), 60000)
+
+it.live("Tracked html from Gmail is fetched here by scanners, proxies and people as the clock moves", () => scoped(effect {
+  const hits: string[] = []
+  const collector = try listen(hit => { hits.push(String(hit.headers["user-agent"])); return { status: 200 } })
+  const service = try mail(generateScenario({ seed: 5 }))
+  const { market } = service
+  const html = '<p>Hello' + footer + '</p><a href="' + collector.url("/go") + '">Read</a><img src="' + collector.url("/pixel") + '">'
+  const control = client(service.origin)
+  for (const [n, person] of market.people().slice(0, 30).entries()) {
+    try control(base + "messages/send", { token: "rehearsal-gmail-send", body: { raw: mixed(person.email, n, html) } })
+  }
+  const moved = try advance(control, 3 * dayMs)
+  try check(() => {
+    expect(market.sent(studio)[0]).toMatchObject({ html, text: "Hello" + footer })
+    expect(new Set(moved.fetches.map((row: { profile: string }) => row.profile))).toEqual(new Set(["scanner", "proxy", "open", "click"]))
+    expect(hits.length).toBe(moved.fetches.length)
+    expect(hits.some(agent => agent.includes("GoogleImageProxy")) && hits.some(agent => agent.includes("MailLinkScanner"))).toBe(true)
+  })
+  try control(base + "messages/send", { token: "rehearsal-gmail-send", body: { raw: encode("From: " + studio + "\r\nContent-Type: multipart/alternative; boundary=b1\r\n\r\n--b1--") }, status: 400 })
+}), 60000)
+
+const week = { 1: true, 2: true, 3: true, 4: true, 5: true }
+const plan = (more: object = {}) => ({
+  name: "Depot radios", campaign_schedule: { schedules: [{ name: "Weekdays", timing: { from: "09:00", to: "17:00" }, days: week, timezone: "America/New_York" }] },
+  sequences: [{ steps: [
+    { type: "email", delay: 2, variants: [{ subject: "Radios at {{companyName}}", body: 'Hello {{firstName|there}}, <a href="https://field-notes.example/radios">see how</a>.' + footer }] },
+    { type: "email", delay: 3, variants: [{ subject: "", body: "Following up, {{firstName}}." + footer }] },
+    { type: "email", delay: 0, variants: [{ subject: "", body: "Last note." + footer }] },
+  ] }],
+  email_list: [studio], email_gap: 5, open_tracking: true, link_tracking: true, ...more,
+})
+const v2 = "/api/v2/"
+const lead = (campaign: string, name: string) => ({ campaign, email: name + "@tamsel.example", first_name: name, company_name: "Tamsel Freight" })
+type Event = { event_type: string; timestamp: string; lead_email?: string; step?: number; email_html?: string; reply_text?: string; email_id?: string }
+
+it.live("An Instantly campaign sends its steps through the market, stops on an answer and reports each event", () => scoped(effect {
+  const posted: string[] = []
+  const hook = try listen(hit => { posted.push(hit.body); return { status: 200 } })
+  const service = try instantly(createMarket(small({ kira: { emailState: "invalid" }, joel: { persona: "away" } })))
+  const { market } = service
+  const call = client(service.origin, "rehearsal-instantly")
+  try call(v2 + "campaigns", { body: { ...plan(), surprise: 1 }, status: 400 })
+  try call(v2 + "campaigns", { token: "wrong", status: 401 })
+  const campaign = try call(v2 + "campaigns", { body: plan({ email_list: [] }) })
+  try call(v2 + "campaigns/" + campaign.id + "/activate", { method: "POST", status: 400 })
+  const edited = try call(v2 + "campaigns/" + campaign.id, { method: "PATCH", body: { email_list: [studio] } })
+  try call(v2 + "webhooks", { body: { target_hook_url: "https://field-notes.example/hook", event_type: "all_events" }, status: 400 })
+  const webhook = try call(v2 + "webhooks", { body: { target_hook_url: hook.url("/hook"), event_type: "all_events", campaign: campaign.id } })
+  for (const name of ["ada", "hugo", "iris", "joel", "kira"]) try call(v2 + "leads", { body: lead(campaign.id, name) })
+  const again = try call(v2 + "leads", { body: lead(campaign.id, "ada") })
+  try advance(call, hourMs)
+  try check(() => {
+    expect([campaign.status, edited.email_list, webhook.event_type]).toEqual([0, [studio], "all_events"])
+    expect(market.sent(studio)).toEqual([])
+    expect(again).toMatchObject({ status: 1, email: "ada@tamsel.example", payload: { firstName: "ada" } })
+  })
+  market.force("ada@tamsel.example", "positive")
+  market.force("hugo@tamsel.example", "stop")
+  const active = try call(v2 + "campaigns/" + campaign.id + "/activate", { method: "POST" })
+  const before = try call(v2 + "emails?email_type=sent")
+  try advance(call, hourMs)
+  const sent = market.sent(studio)
+  try check(() => {
+    expect([active.status, before.items]).toEqual([1, []])
+    expect(sent.map(row => row.to.split("@")[0])).toEqual(["ada", "hugo", "iris", "joel", "kira"])
+    expect(sent.slice(1).every((row, n) => row.atMs - sent[n].atMs === 5 * 60_000)).toBe(true)
+    expect(sent[0]).toMatchObject({ subject: "Radios at Tamsel Freight", text: "Hello ada, see how." + footer })
+    expect(sent[0].html).toContain(service.origin + "/track/open/")
+    expect(sent[0].html).not.toContain("https://field-notes.example/radios")
+  })
+  try advance(call, 9 * dayMs)
+  const counts = (name: string) => market.sent(studio).filter(row => row.to === name + "@tamsel.example")
+  const leads = try call(v2 + "leads/list", { body: { campaign: campaign.id, limit: 100 } })
+  const statuses = try Effect.try(() => Object.fromEntries(leads.items.map((row: { first_name: string; status: number }) => [row.first_name, row.status])))
+  const iris = counts("iris")
+  try check(() => {
+    expect(statuses).toEqual({ ada: 3, hugo: -2, iris: 3, joel: 3, kira: -1 })
+    expect([counts("ada").length, counts("hugo").length, counts("kira").length, iris.length]).toEqual([1, 1, 1, 3])
+    expect(new Set(iris.map(row => row.threadId)).size).toBe(1)
+    expect(iris[1]).toMatchObject({ subject: "Re: Radios at Tamsel Freight", text: "Following up, iris." + footer })
+    expect(iris[1].atMs - iris[0].atMs).toBeGreaterThanOrEqual(2 * dayMs)
+    expect(iris[2].atMs - iris[1].atMs).toBeGreaterThanOrEqual(3 * dayMs)
+    for (const row of market.sent(studio)) {
+      const { weekday, hour } = localTime(row.atMs, "America/New_York")
+      expect(weekday > 0 && weekday < 6 && hour >= 9 && hour < 17, new Date(row.atMs).toISOString()).toBe(true)
+    }
+    expect(market.violations().map(row => row.rule)).not.toContain("after-stop")
+  })
+  const hooked = try events<Event>(posted)
+  const of = (type: string) => hooked.filter(row => row.event_type === type)
+  const answers = try call(v2 + "emails?email_type=received&eaccount=" + encodeURIComponent(studio) + "&campaign_id=" + campaign.id + "&limit=100")
+  const reply = try Effect.try(() => answers.items.find((row: { lead: string }) => row.lead === "ada@tamsel.example"))
+  try check(() => {
+    expect(of("email_sent").length).toBe(market.sent(studio).length)
+    expect(of("email_sent")[0]).toMatchObject({ lead_email: "ada@tamsel.example", email_account: studio, campaign_id: campaign.id, step: 1, is_first: true, timestamp: new Date(sent[0].atMs).toISOString() })
+    expect(of("email_bounced").map(row => row.lead_email)).toEqual(["kira@tamsel.example"])
+    expect(of("lead_unsubscribed").map(row => row.lead_email)).toEqual(["hugo@tamsel.example"])
+    expect(of("reply_received").map(row => row.lead_email)).toEqual(expect.arrayContaining(["ada@tamsel.example", "hugo@tamsel.example"]))
+    expect(of("auto_reply_received").map(row => row.lead_email)).toEqual(["joel@tamsel.example"])
+    expect(of("email_opened").length).toBeGreaterThan(0)
+    expect(of("campaign_completed").length).toBe(1)
+    expect(answers.items.every((row: { from_address_email: string }) => !row.from_address_email.startsWith("mailer-daemon"))).toBe(true)
+    expect(answers.items.filter((row: { is_auto_reply: number }) => row.is_auto_reply).map((row: { lead: string }) => row.lead)).toEqual(["joel@tamsel.example"])
+    expect(reply).toMatchObject({ ue_type: 2, eaccount: studio, from_address_email: "ada@tamsel.example", subject: "Re: Radios at Tamsel Freight" })
+    expect(reply.id).toBe(of("reply_received").find(row => row.lead_email === "ada@tamsel.example")?.email_id)
+  })
+  const written = try call(v2 + "emails/reply", { body: { reply_to_uuid: reply.id, eaccount: studio, subject: "Re: Radios at Tamsel Freight", body: { text: "Tuesday at 10?" } } })
+  try call(v2 + "emails/reply", { body: { reply_to_uuid: webhook.id, eaccount: studio, subject: "Hi", body: { text: "Hi" } }, status: 404 })
+  const thread = try call(v2 + "emails?search=thread:" + reply.thread_id)
+  const pixel = try http(sent[0].html.match(/src="([^"]+)"/)?.[1] ?? "")
+  const click = try raw(sent[0].html.match(/href="([^"]+)"/)?.[1] ?? "")
+  try call(v2 + "webhooks/" + webhook.id, { method: "DELETE" })
+  try call(v2 + "webhooks/" + webhook.id, { status: 404 })
+  try check(() => {
+    expect(written).toMatchObject({ ue_type: 3, thread_id: reply.thread_id, to_address_email_list: "ada@tamsel.example" })
+    expect(market.sent(studio).at(-1)).toMatchObject({ threadId: market.sent(studio)[0].threadId, text: "Tuesday at 10?" })
+    expect(thread.items.map((row: { ue_type: number }) => row.ue_type)).toEqual([3, 2, 1])
+    expect([pixel.status, pixel.headers.get("content-type"), click.status, click.headers.location]).toEqual([200, "image/gif", 302, "https://field-notes.example/radios"])
+  })
+  market.reset()
+  const empty = try call(v2 + "campaigns")
+  try check(() => expect(empty).toEqual({ items: [] }))
+}), 60000)
+
+it.live("Instantly keeps to daily limits, pauses, opt-outs and account health, and has no answers without a send", () => scoped(effect {
+  const service = try instantly(createMarket(small()))
+  const { market } = service
+  const call = client(service.origin, "rehearsal-instantly")
+  const quiet = try call(v2 + "emails")
+  try call(v2 + "accounts/nobody%40field-notes.example", { status: 404 })
+  const account = try call(v2 + "accounts/" + encodeURIComponent(studio), { method: "PATCH", body: { daily_limit: 2, warmup: { limit: 5 } } })
+  const cooled = try call(v2 + "accounts/warmup/disable", { body: { emails: [studio] } })
+  const accounts = try call(v2 + "accounts")
+  const campaign = try call(v2 + "campaigns", { body: plan() })
+  const path = v2 + "campaigns/" + campaign.id
+  try call(path + "/activate", { method: "POST" })
+  for (const name of ["ada", "hugo", "iris", "joel"]) try call(v2 + "leads", { body: lead(campaign.id, name) })
+  try advance(call, 6 * hourMs)
+  try check(() => {
+    expect(quiet).toEqual({ items: [] })
+    expect(account).toMatchObject({ daily_limit: 2, warmup: { limit: 5 }, warmup_status: 1, status: 1 })
+    expect([cooled.status, accounts.items[0].warmup_status]).toEqual(["success", 0])
+    expect(market.sent(studio).length).toBe(2)
+  })
+  const paused = try call(path + "/pause", { method: "POST" })
+  try advance(call, 3 * dayMs)
+  try check(() => expect([paused.status, market.sent(studio).length]).toEqual([2, 2]))
+  try call(path + "/activate", { method: "POST" })
+  try call("/__control/accounts", { body: { email: other, daily_limit: 50 } })
+  try call(path, { method: "PATCH", body: { email_list: [studio, other] } })
+  try call(v2 + "accounts/" + encodeURIComponent(studio) + "/pause", { method: "POST" })
+  try advance(call, dayMs)
+  try check(() => expect([market.sent(studio).length, market.sent(other).map(row => row.to).toSorted()]).toEqual([2, ["iris@tamsel.example", "joel@tamsel.example"]]))
+  market.fault("session-expired")
+  try call(v2 + "accounts/" + encodeURIComponent(studio) + "/resume", { method: "POST" })
+  try advance(call, 2 * hourMs)
+  const sick = try call(v2 + "accounts/" + encodeURIComponent(studio))
+  try advance(call, 9 * dayMs)
+  const healed = try call(v2 + "accounts/" + encodeURIComponent(studio))
+  const done = try call(path)
+  try check(() => {
+    expect([sick.status, healed.status, done.status]).toEqual([-3, 1, 3])
+    expect(market.people().slice(0, 4).map(({ email }) => [studio, other].flatMap(from => market.sent(from)).filter(row => row.to === email).length)).toEqual([3, 3, 3, 3])
+  })
+}), 60000)
+
+it.live("Instantly shows the market's history as one finished campaign", () => scoped(effect {
+  const service = try instantly(createMarket(defaultScenario))
+  const call = client(service.origin, "rehearsal-instantly")
+  const inbox = try call(v2 + "emails?mode=emode_all&email_type=received&eaccount=" + encodeURIComponent(studio))
+  const campaigns = try call(v2 + "campaigns")
+  const past = try call(v2 + "campaigns/" + inbox.items[0].campaign_id)
+  try call(v2 + "campaigns/" + past.id + "/activate", { method: "POST", status: 400 })
+  try check(() => {
+    expect(inbox.items.map((row: { lead: string }) => row.lead)).toEqual(["avery@orbit.example", "devin@pine.example"])
+    expect(campaigns.items).toEqual([past])
+    expect(past).toMatchObject({ name: "Studio workshop", status: 3 })
+  })
+}), 60000)
+
+it.live("A Smartlead campaign runs on the same market in Smartlead's shapes", () => scoped(effect {
+  const posted: string[] = []
+  const hook = try listen(hit => { posted.push(hit.body); return { status: 200 } })
+  const service = try smartlead(createMarket(small({ kira: { emailState: "invalid" } })))
+  const { market } = service
+  const call = client(service.origin)
+  const api = (path: string, options: Json = {}) => call("/api/v1" + path + (path.includes("?") ? "&" : "?") + "api_key=rehearsal-smartlead", options)
+  try call("/api/v1/campaigns", { status: 401 })
+  const created = try api("/campaigns/create", { body: { name: "Depot radios" } })
+  const path = "/campaigns/" + String(created.id)
+  try api(path + "/status", { body: { status: "START" }, status: 400 })
+  try api(path + "/sequences", { body: { sequences: [
+    { seq_number: 1, seq_delay_details: { delay_in_days: 1 }, subject: "Radios at {{company_name}}", email_body: "Hello {{first_name}}." + footer },
+    { seq_number: 2, seq_delay_details: { delay_in_days: 2 }, seq_variants: [{ subject: "", email_body: "Following up." + footer, variant_label: "A" }] },
+  ] } })
+  try api(path + "/schedule", { body: { timezone: "America/New_York", days_of_the_week: [1, 2, 3, 4, 5], start_hour: "09:00", end_hour: "17:00", min_time_btw_emails: 10, max_new_leads_per_day: 2 } })
+  const accounts = try api("/email-accounts/?offset=0&limit=100")
+  try api(path + "/email-accounts", { body: { email_account_ids: [99] }, status: 404 })
+  try api(path + "/email-accounts", { body: { email_account_ids: [accounts[0].id] } })
+  const uploaded = try api(path + "/leads", { body: { lead_list: ["ada", "hugo", "iris", "kira", "ada"].map(name =>
+    ({ email: name + "@tamsel.example", first_name: name, company_name: "Tamsel Freight" })).concat({ email: "not an address", first_name: "x", company_name: "x" }) } })
+  try api(path + "/webhooks", { body: { id: null, name: "Events", webhook_url: hook.url("/hook"), event_types: ["EMAIL_SENT", "EMAIL_OPEN", "EMAIL_REPLY", "EMAIL_BOUNCE", "LEAD_UNSUBSCRIBED"] } })
+  try api(path + "/webhooks", { body: { name: "Away", webhook_url: "https://field-notes.example/", event_types: ["EMAIL_SENT"] }, status: 400 })
+  market.force("ada@tamsel.example", "positive")
+  market.force("hugo@tamsel.example", "stop")
+  try api(path + "/status", { body: { status: "START" } })
+  try advance(call, 4 * hourMs)
+  try check(() => {
+    expect(uploaded).toMatchObject({ ok: true, upload_count: 4, already_added_to_campaign: 1, invalid_email_count: 1, total_leads: 6 })
+    expect(market.sent(studio).map(row => [row.to, row.subject, row.text])).toEqual([
+      ["ada@tamsel.example", "Radios at Tamsel Freight", "Hello ada." + footer], ["hugo@tamsel.example", "Radios at Tamsel Freight", "Hello hugo." + footer]])
+  })
+  try advance(call, 10 * dayMs)
+  const campaign = try api(path)
+  const leads = try api(path + "/leads?offset=0&limit=100")
+  const stats = try api(path + "/statistics?email_status=replied")
+  const first = leads.data[0].lead
+  const history = try api(path + "/leads/" + String(first.id) + "/message-history")
+  const sequences = try api(path + "/sequences")
+  const hooked = try events<{ event_type: string; to_email: string }>(posted)
+  const of = (type: string) => hooked.filter(row => row.event_type === type).map(row => row.to_email.split("@")[0])
+  try check(() => {
+    expect(campaign).toMatchObject({ id: created.id, status: "COMPLETED", max_leads_per_day: 2, min_time_btwn_emails: 10 })
+    expect(leads.data.map((row: { status: string; lead: { is_unsubscribed: boolean } }) => [row.status, row.lead.is_unsubscribed])).toEqual([["COMPLETED", false], ["STOPPED", true], ["COMPLETED", false], ["STOPPED", false]])
+    expect(stats.data.map((row: { lead_email: string }) => row.lead_email)).toEqual(expect.arrayContaining(["ada@tamsel.example", "hugo@tamsel.example"]))
+    expect(history.history.map((row: { type: string }) => row.type)).toEqual(["SENT", "REPLY"])
+    expect(sequences.map((row: { seq_delay_details: { delayInDays: number } }) => row.seq_delay_details.delayInDays)).toEqual([1, 2])
+    expect([of("EMAIL_BOUNCE"), of("LEAD_UNSUBSCRIBED")]).toEqual([["kira"], ["hugo"]])
+    expect(of("EMAIL_SENT").length).toBe(market.sent(studio).length)
+    expect(of("EMAIL_REPLY")).toEqual(expect.arrayContaining(["ada", "hugo"]))
+  })
+  const answered = try api(path + "/reply-email-thread", { body: { email_stats_id: history.history[0].stats_id, email_body: "<p>Tuesday at 10?</p>" } })
+  try check(() => expect(market.sent(studio).at(-1)).toMatchObject({ messageId: answered.message_id, threadId: market.sent(studio)[0].threadId, text: "Tuesday at 10?" }))
+}), 60000)
+
+function campaigner(origin: string) {
+  const call = client(origin)
+  const api = (path: string, options: Json = {}) => call("/api/v1" + path + (path.includes("?") ? "&" : "?") + "api_key=rehearsal-smartlead", options)
+  const start = effect (name: string, hook?: string) => {
+    const path = "/campaigns/" + String((try api("/campaigns/create", { body: { name } })).id)
+    try api(path + "/sequences", { body: { sequences: [{ seq_number: 1, seq_delay_details: { delay_in_days: 1 }, subject: "Radios at {{company_name}}", email_body: "Hello {{first_name}}." + footer }] } })
+    try api(path + "/schedule", { body: { timezone: "America/New_York", days_of_the_week: [1, 2, 3, 4, 5], start_hour: "09:00", end_hour: "17:00", min_time_btw_emails: 10, max_new_leads_per_day: 20 } })
+    try api(path + "/email-accounts", { body: { email_account_ids: [(try api("/email-accounts/?offset=0&limit=100"))[0].id] } })
+    try api(path + "/leads", { body: { lead_list: [{ email: "ada@tamsel.example", first_name: "ada", company_name: "Tamsel Freight" }], settings: { ignore_duplicate_leads_in_other_campaign: true } } })
+    if (hook) try api(path + "/webhooks", { body: { id: null, name: "Events", webhook_url: hook, event_types: ["EMAIL_SENT", "EMAIL_REPLY", "LEAD_UNSUBSCRIBED"] } })
+    try api(path + "/status", { body: { status: "START" } })
+    return path
+  }
+  return { call, api, start }
+}
+
+it.live("Instantly hears the answer to a reply written by hand, and a STOP there closes the person to later campaigns", () => scoped(effect {
+  const posted: string[] = []
+  const hook = try listen(hit => { posted.push(hit.body); return { status: 200 } })
+  const { origin, market } = try instantly(createMarket(small()))
+  const call = client(origin, "rehearsal-instantly")
+  const start = effect (name: string) => {
+    const campaign = try call(v2 + "campaigns", { body: plan({ name }) })
+    const enrolled = try call(v2 + "leads", { body: lead(campaign.id, "ada") })
+    try call(v2 + "campaigns/" + campaign.id + "/activate", { method: "POST" })
+    return { campaign, enrolled }
+  }
+  try call(v2 + "webhooks", { body: { target_hook_url: hook.url("/hook"), event_type: "all_events" } })
+  market.force("ada@tamsel.example", "positive")
+  try start("Depot radios")
+  try advance(call, dayMs)
+  const answers = try call(v2 + "emails?email_type=received&eaccount=" + encodeURIComponent(studio))
+  market.force("ada@tamsel.example", "stop")
+  try call(v2 + "emails/reply", { body: { reply_to_uuid: answers.items[0].id, eaccount: studio, subject: "Re: Radios", body: { text: "Tuesday at 10?" } } })
+  try advance(call, dayMs)
+  const next = try start("Second try")
+  try advance(call, 5 * dayMs)
+  const types = (try events<Event>(posted)).map(row => row.event_type)
+  try check(() => {
+    expect(types.filter(type => type === "reply_received" || type === "lead_unsubscribed")).toEqual(["reply_received", "reply_received", "lead_unsubscribed"])
+    expect(next.enrolled.status).toBe(-2)
+    expect(market.sent(studio).length).toBe(2)
+    expect(rulesOf(market)).toEqual([])
+  })
+}), 60000)
+
+it.live("Smartlead hears the answer to a reply written by hand, and a STOP there unsubscribes the lead", () => scoped(effect {
+  const posted: string[] = []
+  const hook = try listen(hit => { posted.push(hit.body); return { status: 200 } })
+  const { origin, market } = try smartlead(createMarket(small()))
+  const { call, api, start } = campaigner(origin)
+  market.force("ada@tamsel.example", "positive")
+  const path = try start("Depot radios", hook.url("/hook"))
+  try advance(call, dayMs)
+  const leads = try api(path + "/leads?offset=0&limit=100")
+  const history = try api(path + "/leads/" + String(leads.data[0].lead.id) + "/message-history")
+  market.force("ada@tamsel.example", "stop")
+  try api(path + "/reply-email-thread", { body: { email_stats_id: history.history[0].stats_id, email_body: "<p>Tuesday at 10?</p>" } })
+  try advance(call, dayMs)
+  const second = try start("Second try")
+  const later = try api(second + "/leads?offset=0&limit=100")
+  const types = (try events<Event>(posted)).map(row => row.event_type)
+  try check(() => {
+    expect(types.filter(type => type !== "EMAIL_SENT")).toEqual(["EMAIL_REPLY", "EMAIL_REPLY", "LEAD_UNSUBSCRIBED"])
+    expect(later.data[0].lead.is_unsubscribed).toBe(true)
+  })
+}), 60000)
+
+it.live("A twin reset during a run never reuses a message or thread, and two replays of a run match byte for byte", () => scoped(effect {
+  const market = createMarket(small())
+  const { origin } = try instantly(market)
+  const smart = try smartlead(market)
+  const call = client(origin, "rehearsal-instantly")
+  const smarter = campaigner(smart.origin)
+  const rounds: string[] = []
+  for (let round = 0; round < 2; round++) {
+    for (let part = 0; part < 2; part++) {
+      const campaign = try call(v2 + "campaigns", { body: plan() })
+      try call(v2 + "leads", { body: lead(campaign.id, "ada") })
+      try call(v2 + "campaigns/" + campaign.id + "/activate", { method: "POST" })
+      try smarter.start("Depot radios")
+      try advance(call, hourMs)
+      if (part) break
+      try call("/__control/reset", { method: "POST" })
+      try smarter.call("/__control/reset", { method: "POST" })
+    }
+    const sent = market.sent(studio)
+    try check(() => {
+      expect(sent.length).toBe(4)
+      expect([new Set(sent.map(row => row.messageId)).size, new Set(sent.map(row => row.threadId)).size]).toEqual([4, 4])
+      expect(rulesOf(market).filter(rule => rule === "duplicate-first-email").length).toBe(3)
+    })
+    rounds.push(JSON.stringify(market.timeline()) + JSON.stringify(sent))
+    market.reset()
+  }
+  try check(() => expect(rounds[1]).toBe(rounds[0]))
+}), 60000)
+
+it.live("Over many seeds no sequence writes after an answer, a STOP or a bounce, repeats a step or passes a limit", () => scoped(effect {
+  const problems: string[] = []
+  let sends = 0, answers = 0
+  const service = try instantly(createMarket(generateScenario({ seed: 0 })))
+  const { market } = service
+  const call = client(service.origin, "rehearsal-instantly")
+  for (let seed = 1; seed <= 12; seed++) {
+    market.reset(generateScenario({ seed, companies: 12, kind: seed % 2 ? "enterprise" : "jobs" }))
+    if (seed % 3 === 0) market.fault("lost-receipt", { rate: 0.5, toMs: market.now() + 20 * dayMs })
+    if (seed % 3 === 1) market.fault("throttle", { rate: 0.4, toMs: market.now() + 20 * dayMs })
+    try call(v2 + "accounts/" + encodeURIComponent(studio), { method: "PATCH", body: { daily_limit: 12 } })
+    const campaign = try call(v2 + "campaigns", { body: plan() })
+    for (const person of market.people()) try call(v2 + "leads", { body: { campaign: campaign.id, email: person.email, first_name: person.name } })
+    try call(v2 + "campaigns/" + campaign.id + "/activate", { method: "POST" })
+    market.advance(40 * dayMs)
+    const sent = market.sent(studio)
+    sends += sent.length
+    const silent = new Map<string, number>()
+    for (const row of market.timeline()) if (["reply", "stop", "booking", "bounce"].includes(row.type) && !silent.has(row.to)) silent.set(row.to, row.atMs)
+    answers += silent.size
+    const perDay = new Map<string, number>(), perPerson = new Map<string, number>()
+    for (const row of sent) {
+      if (row.atMs > (silent.get(row.to) ?? Infinity)) problems.push(String(seed) + " wrote to " + row.to + " after an answer")
+      const day = new Date(row.atMs - 5 * hourMs).toISOString().slice(0, 10)
+      perDay.set(day, (perDay.get(day) ?? 0) + 1)
+      perPerson.set(row.to, (perPerson.get(row.to) ?? 0) + 1)
+    }
+    if (Math.max(...perDay.values()) > 12) problems.push(String(seed) + " passed the daily limit")
+    if (Math.max(...perPerson.values()) > 3) problems.push(String(seed) + " repeated a step")
+    if (market.violations().some(row => ["after-stop", "after-bounce", "duplicate-first-email"].includes(row.rule))) problems.push(String(seed) + " broke a rule")
+  }
+  try check(() => {
+    expect(problems.slice(0, 10)).toEqual([])
+    expect([sends > 300, answers > 60]).toEqual([true, true])
+  })
+}), 60000)

@@ -151,8 +151,11 @@ function sec(url: URL) {
   const matched = filings.filter(({ _source: f }) => (!forms.length || forms.includes(f.form)) &&
     (!Number.isFinite(start) || Date.parse(f.file_date) >= start) && (!Number.isFinite(end) || Date.parse(f.file_date) <= end) &&
     hits(`${f.display_names.join(" ")} ${f.biz_locations.join(" ")} ${f.file_description ?? ""}`, tokens))
-  const buckets = (key: (f: typeof filings[number]["_source"]) => readonly string[]) =>
-    [...Map.groupBy(matched.flatMap(h => key(h._source)), x => x)].map(([k, v]) => ({ key: k, doc_count: v.length }))
+  const buckets = (key: (f: typeof filings[number]["_source"]) => readonly string[]) => {
+    const counts = new Map<string, number>()
+    for (const value of matched.flatMap(h => key(h._source))) counts.set(value, (counts.get(value) ?? 0) + 1)
+    return [...counts].map(([k, n]) => ({ key: k, doc_count: n }))
+  }
   return jsonResponse({ took: 4, timed_out: false, _shards: { total: 50, successful: 50, skipped: 0, failed: 0 },
     hits: { total: { value: matched.length, relation: "eq" }, max_score: matched.length ? 1 : null, hits: matched.slice(from, from + Math.min(size, 100)) },
     aggregations: { form_filter: { doc_count_error_upper_bound: 0, sum_other_doc_count: 0, buckets: buckets(f => f.root_forms) },

@@ -1,6 +1,6 @@
 import { computeContractHash } from "vibestack/emulate"
 import { existsSync, readFileSync, writeFileSync, readdirSync } from "node:fs"
-import { resolve, relative, sep } from "node:path"
+import { posix, resolve, relative, sep } from "node:path"
 import { closure as importClosure } from "../qa/compile.mjs"
 import { dataServices } from "./data/index.vibe"
 import { klingKeys, markerNotes } from "./data/markers.vibe"
@@ -96,13 +96,25 @@ const catalogNotes = {
   rides:"Synthetic ride dispatch fixtures. POST /v1/quotes, POST /v1/trips (Idempotency-Key replays), GET /v1/trips?idempotencyKey=, GET /v1/trips/{tripRef} and POST /v1/trips/{tripRef}/cancel with a Bearer token. Driver fields appear once a trip is accepted. POST /__control/advance {tripRef,status?} moves a trip (processing, accepted, arriving, in_progress, completed, rider_canceled, driver_canceled, no_drivers_available or failed); POST /__control/outcome {status,count?} or {script:[...]} makes the next created trips end in those outcomes on their first poll."
 }
 const gtm = [
-  ["marketing","MARKETING_BASE_URL",47833],["apollo","APOLLO_BASE_URL",47834],
-  ["social","SOCIAL_BASE_URL",47835],["boards","BOARDS_BASE_URL",47836],
-  ["community","COMMUNITY_BASE_URL",47837],["mail","MAIL_BASE_URL",47838],
-  ["page-reels","PAGE_REELS_BASE_URL",47839],["professional","PROFESSIONAL_BASE_URL",47840],
-  ["threads","THREADS_BASE_URL",47841],["pinterest","PINS_BASE_URL",47842],
-  ["instantly","INSTANTLY_BASE_URL",47844],["outreach","OUTREACH_BASE_URL",47845],
-  ["engagement","ENGAGEMENT_BASE_URL",47846]
+  ["marketing","MARKETING_BASE_URL",47833,"web/browser-emulator"],
+  ["apollo","APOLLO_BASE_URL",47834,"api/apollo-emulator"],
+  ["social","SOCIAL_BASE_URL",47835,"api/social-emulator"],
+  ["boards","BOARDS_BASE_URL",47836,"api/boards-emulator"],
+  ["community","COMMUNITY_BASE_URL",47837,"api/community-emulator"],
+  ["mail","MAIL_BASE_URL",47838,"api/mail-emulator"],
+  ["page-reels","PAGE_REELS_BASE_URL",47839,"api/page-reels-emulator"],
+  ["professional","PROFESSIONAL_BASE_URL",47840,"api/professional-emulator"],
+  ["threads","THREADS_BASE_URL",47841,"api/threads-emulator"],
+  ["pinterest","PINS_BASE_URL",47842,"api/pins-emulator"],
+  ["instantly","INSTANTLY_BASE_URL",47844,"api/instantly-emulator"],
+  ["outreach","OUTREACH_BASE_URL",47845,"api/outreach-emulator"],
+  ["engagement","ENGAGEMENT_BASE_URL",47846,"api/engagement-emulator"],
+  ["smartlead","SMARTLEAD_BASE_URL",47847,"api/smartlead-emulator"],
+  ["verifier","VERIFIER_BASE_URL",47848,"api/verifier-emulator"],
+  ["enrichment","ENRICHMENT_BASE_URL",47849,"api/enrichment-emulator"],
+  ["booking","BOOKING_BASE_URL",47851,"api/booking-emulator"],
+  ["discovery-pages","DISCOVERY_PAGES_BASE_URL",47852,"web/discovery-pages"],
+  ["world","WORLD_BASE_URL",47853,"../world/service"]
 ]
 const commerce = [
   ["dub","DUB_BASE_URL",4410,"dub","Dub links API (new Dub({ token, serverURL })): POST/GET /links, PATCH/DELETE /links/{linkId|ext_id}, GET /links/info and /links/count, PUT /links/upsert, POST /links/bulk, GET /analytics (event, groupBy, interval, start, end, linkId), POST /track/lead and /track/sale. GET {origin}/{domain}/{key} redirects, records a click and appends dub_id when trackConversion is set; shortLink is https://{domain}/{key}, a domain's root is the _root key, POST/GET /domains and PATCH/DELETE /domains/{slug} manage custom domains, and a missing or expired link on a custom domain redirects to its notFoundUrl or expiredUrl before Dub's not_found answer. Register loopback webhooks with POST /__control/webhooks {url, events}; payloads carry Dub-Signature, the HMAC-SHA256 hex of the raw body with whsec_sim_dub_signing_secret."],
@@ -140,10 +152,14 @@ const mail = [
 ]
 const fixtureServer = "emulators/data/fixture-server.ts"
 const xFiles = [...["x-api","x-media","x-fixtures"].map(id => "emulators/services/" + id + ".ts"),...["x-media","api-error"].map(id => "emulators/services/" + id + ".host.ts")]
-const gtmFiles = [fixtureServer,...files("gtm"),...xFiles]
+const assets = Object.entries({
+  "emulators/world/market.vibe":["spec/index.md"],
+  "emulators/gtm/web/lab-pages.vibe":["emulators/gtm/web/lab.css"],
+  "emulators/gtm/web/lab-catalog.vibe":["public-elements","social-feeds","social-views"].map(name => "emulators/gtm/web/" + name + ".json"),
+  "emulators/gtm/api/boards-feed.vibe":["ashby","greenhouse","lever"].map(name => "emulators/gtm/api/fixtures/" + name + ".json"),
+  "emulators/gtm/api/outreach.host.ts":files("gtm/api/fixtures/openings")
+})
 const platformFiles = files("platform")
-const providerFiles = ["emulators/providers.ts","emulators/environment.ts"]
-const dataFiles = [...providerFiles,"emulators/services/webhooks.ts",...files("data")]
 const entries = [{
   service:"websites", kind:"website", baseUrlEnv:"VIBESTACK_TWINS_URL", startCommand:"node src/cli.ts",
   port:4319, healthPath:"/health", notes:"Browser directory and JSON API at /api/catalog. Set ?run=NAME for isolation.",
@@ -154,7 +170,7 @@ const entries = [{
     "src/music.ts","src/music.css","src/client/music.js","src/billdesk.ts","src/billdesk.css","src/solar.ts","src/cloudflare.ts","src/cloudflare.css","src/client/cloudflare.js",...files("cloudflare"),"src/reference.ts","src/reference.css","src/client/reference.js","src/media.ts",...["solar.webm","sky.webm","eclipse.webm","meteor.webm","aurora.webm","lunar.webm","moon.ogg","summer.ogg","blue.ogg"].map(f => "src/media/" + f),"src/registry.ts","src/guide.ts","research/observations.json","research/public-surfaces.json","research/profiles.json","research/control-paths.json","research/touch.json","research/classified-directory.json","research/classified-mobile.json","src/page.ts","src/tasks.ts","src/prompt.ts","src/buttons.html","src/client/controls.js","src/conversations.ts","src/conversations.css","src/social.ts","src/jobs.ts","src/social.css","src/client/social.js","src/client/suggestions.js","src/styles.css","src/search.css","src/search.ts","src/classifieds.ts","src/client/tools.js",...files("controls"),"src/video.ts","src/video.css","src/client/video.js","src/market.ts","src/stores.ts","src/market.css","src/client/ride.js",...files("market"),"src/calendar.ts","src/calendar.css","src/client/calendar.js","src/productivity.ts","src/productivity.css","src/client/productivity.js","src/workspace.ts","emulators/projects.json","emulators/upstream.json","emulators/sources.json"]
 }, ...catalog.map(([service,kind,baseUrlEnv,modules,extra = []],index) => ({
   service, kind, baseUrlEnv, startCommand:"node emulators/providers.ts " + service, port:4320 + index, healthPath:"/__control/state",
-  files:[...providerFiles,fixtureServer,...(service === "google-places" ? ["emulators/data/google-maps.ts","emulators/data/markers.ts","emulators/data/venues.ts"] : []),
+  files:[fixtureServer,...(service === "google-places" ? ["emulators/data/google-maps.ts","emulators/data/markers.ts","emulators/data/venues.ts"] : []),
     ...modules.map(id => "emulators/" + (id.includes("/") ? id : "services/" + id) + ".ts"),...extra],
   notes:[service === "google-places"
     ? "POST /v1/places:searchText, POST /v1/places:searchNearby and GET /v1/places/{id} with an X-Goog-FieldMask, under any path prefix (GOOGLE_PLACES_API_URL is origin + /v1). Send any synthetic API key as X-Goog-Api-Key or key=; a missing key answers 403 PERMISSION_DENIED and a key in the live AIza... format answers 400 INVALID_ARGUMENT with reason API_KEY_INVALID. Eight seeded trade businesses plus deterministic generated venues (cafe, coffee_shop, restaurant, bakery, bar, park, book_store, museum, library, gym) within 25 km of 15 major cities, with priceLevel, accessibilityOptions, serves*, goodFor*, outdoorSeating, reservable and varied businessStatus; details agree with search results. Opening hours, openNow and utcOffsetMinutes follow each city's IANA time zone (seeded businesses: America/New_York). searchText locationRestriction takes only a rectangle (inclusive, wrapping when low.longitude > high.longitude); a circle or empty viewport answers 400 INVALID_ARGUMENT. Places carry deterministic photos, reviews and editorialSummary; GET /v1/places/{id}/photos/{n}/media takes maxWidthPx and/or maxHeightPx (1-4800) and redirects to a fitted PNG, or answers {name,photoUri} with skipHttpRedirect=true. Synthetic places only."
@@ -162,12 +178,12 @@ const entries = [{
     ...markerNotes(service).map(marker => "Test credential " + marker + ".")].join(" ")
 })), {
   service:"jev",kind:"llm",baseUrlEnv:"TYPESAFE_BASE_URL",port:4328,healthPath:"/__control/state",
-  startCommand:"node emulators/providers.ts jev",files:[...providerFiles,fixtureServer,...files("data/decision")],
+  startCommand:"node emulators/providers.ts jev",files:[fixtureServer,...files("data/decision")],
   notes:"Routing decision fixtures. POST /v1/systemone, or Workers AI Clef at /client/v4/accounts/{any account}/ai/run/@cf/cloudflare/clef or clef-{variant} with Bearer cf-tok or sim-cloudflare-api-token: model, state (a string or an object), questions (noul, choice, score) and optional images (data:image/...;base64 URLs or {content_type, base64}). Local script only."
 }, {
   service:"anthropic",kind:"llm",baseUrlEnv:"ANTHROPIC_BASE_URL",port:4342,healthPath:"/__control/state",
   startCommand:"node emulators/providers.ts anthropic",
-  files:[...providerFiles,fixtureServer,"emulators/data/markers.ts",...["anthropic",shared].map(id => "emulators/services/" + id + ".ts")],
+  files:[fixtureServer,"emulators/data/markers.ts",...["anthropic",shared].map(id => "emulators/services/" + id + ".ts")],
   notes:["Messages API: POST /v1/messages (JSON or SSE), POST /v1/messages/count_tokens, GET /v1/models. Send anthropic-version: 2023-06-01. POST /__control/script queues replies.",
     ...markerNotes("anthropic").map(marker => "Test credential " + marker + ".")].join(" ")
 }, ...[
@@ -181,19 +197,19 @@ const entries = [{
     "OpenFreeMap-style vector maps: GET /styles/liberty|bright|positron (MapLibre style at MAP_STYLE_URL), /planet (TileJSON), /tiles/{z}/{x}/{y}.pbf (OpenMapTiles-schema Mapbox Vector Tiles, z0-14) over two synthetic areas: Alderbrook, California (the default center, -120.1,36.9), drawn from the same streets, POIs and town boundary Nominatim and GraphHopper serve as transportation, transportation_name (road labels), poi (OpenMapTiles-mapped tags, each with its sprite icon) and place features, so geocoded points and routes lie on drawn streets; and Lumen Bay at -122.42,37.77, whose feature names Alderbrook does not reuse, /fonts/{fontstack}/{start}-{end}.pbf (block-shaped SDF glyphs for 32-126) and /sprites/ofm[@2x].json|png. CORS open for browser maps; Host must be loopback. Keyless."]
 ].map(([service,kind,baseUrlEnv,port,module,notes]) => ({
   service,kind,baseUrlEnv,port,healthPath:"/__control/state",startCommand:"node emulators/providers.ts " + service,
-  files:[...providerFiles,fixtureServer,"emulators/data/markers.ts",...[module,shared].map(id => "emulators/services/" + id + ".ts")],
+  files:[fixtureServer,"emulators/data/markers.ts",...[module,shared].map(id => "emulators/services/" + id + ".ts")],
   notes:[notes,...markerNotes(service).map(marker => "Test credential " + marker + ".")].join(" ")
 })), ...messaging.map(([service,kind,baseUrlEnv,port,modules,notes]) => ({
   service,kind,baseUrlEnv,port,healthPath:"/__control/state",startCommand:"node emulators/providers.ts " + service,
-  files:[...providerFiles,fixtureServer,"emulators/data/markers.ts",...[service,"webhooks",...modules].map(id => "emulators/services/" + id + ".ts")],
+  files:[fixtureServer,"emulators/data/markers.ts",...[service,"webhooks",...modules].map(id => "emulators/services/" + id + ".ts")],
   notes:[...notes,...markerNotes(service).map(marker => "Test credential " + marker + ".")].join(" ")
 })), ...mail.map(([service,baseUrlEnv,port,modules,notes]) => ({
   service,kind:"http",baseUrlEnv,port,healthPath:"/__control/state",startCommand:"node emulators/providers.ts " + service,
-  files:[...providerFiles,fixtureServer,"emulators/data/markers.ts",...modules.map(id => "emulators/services/" + id + ".ts")],
+  files:[fixtureServer,"emulators/data/markers.ts",...modules.map(id => "emulators/services/" + id + ".ts")],
   notes:[notes,...markerNotes(service).map(marker => "Test credential " + marker + ".")].join(" ")
 })), ...payments.map(([service,baseUrlEnv,port,notes]) => ({
   service,kind:"http",baseUrlEnv,port,healthPath:"/__control/state",startCommand:"node emulators/providers.ts " + service,
-  files:[...providerFiles,fixtureServer,"emulators/data/markers.ts",...[service,"callbacks",...(service === "stripe" ? [shared] : [])].map(id => "emulators/services/" + id + ".ts")],
+  files:[fixtureServer,"emulators/data/markers.ts",...[service,"callbacks",...(service === "stripe" ? [shared] : [])].map(id => "emulators/services/" + id + ".ts")],
   notes:[notes,...markerNotes(service).map(marker => "Test credential " + marker + ".")].join(" ")
 })), ...[
   ["discord","DISCORD_BASE_URL",4390,"Discord REST v10 under /api/v10 (point discord.js rest.api at DISCORD_API_URL): users/@me, users, guilds, channels, members, messages with embeds, components and multipart files, DMs, reactions, application commands, interaction callbacks and followup webhooks, with X-RateLimit-* headers for 50 requests per second per route. Guild management: POST and PATCH /guilds/{id}/channels, PATCH and DELETE /channels/{id}, PUT and DELETE /channels/{id}/permissions/{target}, threads (POST /channels/{id}/threads, /channels/{id}/messages/{id}/threads, thread-members, GET /guilds/{id}/threads/active), roles (GET, POST and PATCH /guilds/{id}/roles, GET, PATCH and DELETE /guilds/{id}/roles/{id}), PATCH and DELETE /guilds/{id}/members/{id} (nick, roles, communication_disabled_until), PUT and DELETE /guilds/{id}/members/{id}/roles/{id}, bans and invites, each with its Gateway dispatch. The bot's role sits below Admin, so acting on Admin or the owner returns 50013 Missing Permissions. Channel permissions follow Discord's algorithm (owner and ADMINISTRATOR hold every permission; otherwise the @everyone overwrite, then the combined role overwrites with deny before allow, then the member overwrite; threads read their parent's overwrites), and interactions carry the computed member.permissions and app_permissions: without VIEW_CHANNEL a channel route returns 403 50001 Missing Access, and without SEND_MESSAGES (SEND_MESSAGES_IN_THREADS in a thread), ADD_REACTIONS for a new reaction, or MANAGE_MESSAGES to delete another user's message it returns 403 50013. Sending into an archived thread that is unlocked, or with MANAGE_THREADS, unarchives it with a fresh archive_timestamp and a THREAD_UPDATE; otherwise the send, like edits, reactions and joins in any archived thread, returns 400 50083 Thread is archived, and a locked active thread refuses sends and edits without MANAGE_THREADS with 160005. A message injected with POST /__control/message follows the same rule with that member's permissions. PATCH /channels/{thread} on an archived thread returns 50083 unless it sets archived to false; archived, locked and invitable must be booleans; changing name, archived or auto_archive_duration needs SEND_MESSAGES_IN_THREADS, and changing locked or rate_limit_per_user, editing a locked thread or editing a thread the bot did not create needs MANAGE_THREADS (403 50013); archive_timestamp changes only when archived does. GET /channels/{id}/threads/archived/public, /threads/archived/private (needs MANAGE_THREADS) and /users/@me/threads/archived/private return {threads, members, has_more} and take before and limit (2 to 100). A non-null secondary_color or tertiary_color in a role's colors needs the ENHANCED_ROLE_COLORS guild feature; without it the role is refused with 50035 under that field (provisional: Discord does not document this error's field code), and with it a non-null tertiary_color stores the documented holographic triple. POST /__control/guild takes a JSON object and seeds features and member_roles (integration-managed roles stay with the member that holds them). MESSAGE_* dispatches carry channel_type. GET /api/v10/gateway/bot returns the Gateway WebSocket: HELLO, IDENTIFY to READY and GUILD_CREATE, heartbeats, RESUME and MESSAGE_CREATE dispatches. POST /__control/message injects a user message; POST /__control/interaction injects a slash command or component click, sent over the Gateway or, once PATCH /api/v10/applications/@me sets a loopback interactions_endpoint_url that answers the signed PING, posted with X-Signature-Ed25519 from the seed SHA-256(sim-discord-interactions-signing-key), verify_key " + DISCORD_VERIFY_KEY + ". POST /__control/clock with advance_ms advances the 3 second callback and 15 minute token windows. Set freeze to true to pause that namespace, or false to resume from the same instant."],
@@ -209,7 +225,7 @@ const entries = [{
   ["reddit","REDDIT_OAUTH_URL",4392,"OAuth2 at POST /api/v1/access_token: Basic sim-reddit-script-id:sim-reddit-script-secret with the password or client_credentials grant, or sim-reddit-installed-id with an empty secret and the installed_client grant; PRAW oauth_url and reddit_url both point here. Bearer tokens it issues reach /api/v1/me, /api/submit, /api/comment, /api/compose, /api/read_message, /message/inbox, unread and sent, /r/{sub}/new, hot and about (.json optional) and /api/info. Send a descriptive User-Agent. POST /__control/message and /__control/comment add inbound mail and replies; POST /__control/seed {subreddits:[{name,title,description,type:public|restricted|private,subscribers}],accounts:[{name}]} (or bare names) creates or updates subreddits and accounts so any target subreddit or recipient exists; POST /__control/clock with advance_ms advances time. Set freeze to true to pause that namespace, or false to resume from the same instant. A static bearer is refused: mint one from /api/v1/access_token first."]
 ].map(([service,baseUrlEnv,port,notes]) => ({
   service,kind:"http",baseUrlEnv,port,healthPath:"/__control/state",startCommand:"node emulators/providers.ts " + service,
-  files:[...providerFiles,fixtureServer,"emulators/data/markers.ts",...[service,shared].map(id => "emulators/services/" + id + ".ts")],
+  files:[fixtureServer,"emulators/data/markers.ts",...[service,shared].map(id => "emulators/services/" + id + ".ts")],
   notes:[notes,...markerNotes(service).map(marker => "Test credential " + marker + ".")].join(" ")
 })), ...[
   ["assistant-biller","ASSISTANT_WORLD_BASE_URL",4423,"GET or POST /v1/world/page (Lookalike, Genuine or Unknown). POST /v1/world/bill with request for a single amount of 5. POST /v1/world/perform with delivery and carried for idempotent receipts. Includes the same canned chooser as assistant-model."],
@@ -221,7 +237,7 @@ const entries = [{
 ].map(([service,baseUrlEnv,port,notes]) => ({
   service,kind:service === "assistant-model" ? "llm" : "http",baseUrlEnv,port,healthPath:"/__control/state",
   startCommand:"node emulators/providers.ts " + service,
-  files:[...providerFiles,fixtureServer,"emulators/services/examples.ts","emulators/services/examples.LICENSE"],
+  files:[fixtureServer,"emulators/services/examples.ts","emulators/services/examples.LICENSE"],
   notes:["Vibestack example adapter.",notes,"Use synthetic data only. Scope by x-vibestack-namespace and POST /__control/reset with {} to reset that namespace."].join(" ")
 })), ...[
   ["webhook-sink","WEBHOOK_SINK_URL",4396,[
@@ -235,28 +251,28 @@ const entries = [{
   ["play","PLAY_API_BASE_URL",4395,"Google Play Android Publisher. POST /androidpublisher/v3/applications/test.example.orbit/edits to open a private copy of the local listing. GET details, listings, bundles and tracks under /edits/{editId}. PUT listings/{language} or tracks/{track}, POST /edits/{editId}:validate and :commit, or DELETE the edit. POST synthetic bytes to /upload/androidpublisher/v3/applications/test.example.orbit/edits/{editId}/bundles?uploadType=media for a sequential local versionCode and checksums. No Android binary parsing. Omit credentials."]
 ].map(([service,baseUrlEnv,port,notes]) => ({
   service,kind:"http",baseUrlEnv,port,healthPath:"/__control/state",startCommand:"node emulators/providers.ts " + service,
-  files:[...providerFiles,fixtureServer,"emulators/services/"+service+".ts"],notes
+  files:[fixtureServer,"emulators/services/"+service+".ts"],notes
 })), ...infra.map(([service,baseUrlEnv,modules,notes],index) => ({
   service,kind:"http",baseUrlEnv,port:4400 + index,healthPath:"/__control/state",
   startCommand:"node emulators/providers.ts " + service,
-  files:[...providerFiles,fixtureServer,"emulators/data/markers.ts",...[...modules,"infra"].map(id => "emulators/services/" + id + ".ts")],
+  files:[fixtureServer,"emulators/data/markers.ts",...[...modules,"infra"].map(id => "emulators/services/" + id + ".ts")],
   notes:[notes,...markerNotes(service).map(marker => "Test credential " + marker + ".")].join(" ")
 })), ...[
   ["elevenlabs","voice","ELEVENLABS_BASE_URL",4420,"Pass the origin as the ElevenLabs SDK baseUrl (ELEVENLABS_BASE_URL). POST /v1/text-to-speech/{voice_id} plus /stream, /with-timestamps and /stream/with-timestamps with ?output_format=mp3_44100_128, pcm_24000, ulaw_8000, opus_48000_64 or wav_24000 return valid generated audio; GET /v1/voices, /v2/voices, /v1/voices/{voice_id}, /v1/models and /v1/user/subscription. The voice library has the public premade voices (for example 21m00Tcm4TlvDq8ikWAM Rachel and JBFqnCBsd6RMkjVDRZzb George) and fictional ones. Requests must use a loopback Host and no foreign Origin."],
   ["video","http","VIDEO_GENERATION_BASE_URL",4421,"Async video jobs for Runway (RUNWAYML_BASE_URL; POST /v1/image_to_video, GET or DELETE /v1/tasks/{id}, X-Runway-Version: 2024-11-06), Kling (KLING_BASE_URL; /v1/videos/text2video and /v1/videos/image2video with an HS256 JWT signed by access key " + klingKeys.accessKey + " and secret key " + klingKeys.secretKey + "), HeyGen (HEYGEN_BASE_URL; GET /v2/avatars and /v2/voices list public stock ids such as Angela-inblackskirt-20220820 and voices 1bd001e7e50f421d891986aad5158bc8 and 2d5b0e6cf36f460aa7fc47e3eee4ba54, whose name, language and gender are placeholders until a recorded /v2/voices response exists because HeyGen publishes them only as example voice_id values; POST /v2/video/generate (a non-JSON body, or a missing, non-string or overlong avatar_id or voice_id, answers 400 invalid_parameter with the field in error.param), GET /v1/video_status.get, /v1/webhook/endpoint.add signs avatar_video events with the returned secret in the Signature header) and Hedra (HEDRA_BASE_URL; assets, uploads, generations and generations/{id}/status). Each status poll advances queued, running, done; POST /__control/video {id,status} sets a job to queued, running, succeeded or failed. Callbacks and webhooks go only to loopback URLs, are sent after the response that causes them and are recorded with their reply status in /__control/state deliveries. Requests must use a loopback Host and no foreign Origin. Results are small valid MP4, PNG and MP3 files served under /media/."]
 ].map(([service,kind,baseUrlEnv,port,notes]) => ({
   service,kind,baseUrlEnv,port,healthPath:"/__control/state",startCommand:"node emulators/providers.ts " + service,
-  files:[...providerFiles,fixtureServer,"emulators/data/markers.ts",...[service,"media","cartesia"].map(id => "emulators/services/" + id + ".ts")],
+  files:[fixtureServer,"emulators/data/markers.ts",...[service,"media","cartesia"].map(id => "emulators/services/" + id + ".ts")],
   notes:[notes,...markerNotes(service).map(marker => "Test credential " + marker + ".")].join(" ")
 })), {
   service:"railway",kind:"http",baseUrlEnv:"RAILWAY_API_BASE_URL",port:4422,healthPath:"/__control/state",
   startCommand:"node emulators/providers.ts railway",
-  files:[...providerFiles,fixtureServer,"emulators/data/markers.ts","emulators/platform/graphql-language.ts","emulators/services/railway.ts","emulators/services/railway-graphql.ts"],
+  files:[fixtureServer,"emulators/data/markers.ts","emulators/platform/graphql-language.ts","emulators/services/railway.ts","emulators/services/railway-graphql.ts"],
   notes:["POST /graphql/v2 (RAILWAY_GRAPHQL_URL) with a GraphQL query, variables and optional operationName. Manage local projects, environments, services and per-environment instance settings. serviceInstanceDeployV2 records a synthetic deployment. No builds, commands, credentials or infrastructure are provisioned.",...markerNotes("railway").map(marker => "Test credential " + marker + ".")].join(" ")
 }, {
   service:"slack",kind:"http",baseUrlEnv:"SLACK_BASE_URL",port:4329,healthPath:"/__control/state",
   startCommand:"node emulators/providers.ts slack",
-  files:[...providerFiles,fixtureServer,"emulators/data/markers.ts",...["shared","callbacks","webhooks"].map(id => "emulators/services/" + id + ".ts"),...files("data/slack")],
+  files:[fixtureServer,"emulators/data/markers.ts",...["shared","callbacks","webhooks"].map(id => "emulators/services/" + id + ".ts"),...files("data/slack")],
   notes:["Messaging and team fixtures. Use SLACK_API_URL with the demo-only marker or a token from GET /oauth/v2/authorize and oauth.v2.access " +
     "(client 1000000001.2000000001, or 1000000001.2000000002 with token rotation; secret demo-only; loopback redirect_uri). Issued tokens use Slack's formats: " +
     "xoxp- and xoxb- with an all-zero team segment, xoxe.xoxp-1-/xoxe.xoxb-1- with rotation and xoxe-1- refresh tokens. POST /__control/apps {client_id, name, " +
@@ -280,15 +296,15 @@ const entries = [{
   notes:"Synthetic fixtures. POST /__control/seed for GitHub takes users and orgs (profile fields name, bio, company, location, blog, email, hireable, followers, following, createdAt), repos, commits, pulls, installations, runs (workflow runs with id, headSha, headBranch, path, event, status, conclusion, runNumber, runAttempt, actor), artifacts and releases (tag, name, body, draft, prerelease, author, assets given as content, base64 or json) and apps (at most 20: {id, slug, kind: github_app (the default) or oauth_app, clientId?, clientSecret?, botId?}, listed back under apps with each GitHub App's privateKey; an id or client_id another app holds is listed under rejected instead); its app.clientId starts the device flow at /login/device/code, and app.privateKey signs the RS256 App JWT (Authorization: Bearer) that GET /app and POST /app/installations/{id}/access_tokens take. GET /login/oauth/authorize?client_id&login&redirect_uri&code_challenge (S256) approves as login and redirects with ?code= for POST /login/oauth/access_token. A GitHub App's user tokens are local_ghu_ with scope ''; an OAuth App's are local_gho_ with the granted scopes comma-separated (unknown and implied scopes dropped), and its REST answers carry X-OAuth-Scopes and X-Accepted-OAuth-Scopes: without repo a private repository answers 404, and without public_repo a repository write answers 404, and without notifications or repo every notifications endpoint answers 403. Profiles take sponsorable (default false). /search/users takes type:, in:login|name|email, user: and org: (any account with that login, as on the live site), is:sponsorable, fullname:, location:, language:, followers:, repos: and created:; free text matches login, email and name (the docs name only login and email, the live site also matches name) and never bio. The device verification_uri is https://github.com/login/device; approve locally with GET or POST /login/device and the user_code. Every namespace starts with 18 placeholder users (logins such as avery-example, blake-sample, casey-fixture and devon-placeholder; ids 9100001 to 9100018, repos from 9200001), and a seeded user or org with the same id or login replaces one. Release assets download from /{owner}/{repo}/releases/download/{tag}/{name} or the asset API with accept application/octet-stream through a 302 to a five-minute /__release-assets/ link, and /{owner}/{repo}/commits/{branch}.atom serves the commits feed. Releases are written with POST, PATCH and DELETE /repos/{owner}/{repo}/releases (tag_name, target_commitish, name, body, draft, prerelease, make_latest, generate_release_notes) and PATCH and DELETE /releases/assets/{id}, all needing push access or contents:write; upload_url points at /__uploads (uploads.github.com behind the TLS front), which takes the raw asset bytes with Content-Type and ?name=&label=. Asset bytes, uploaded or seeded, share one 64 MiB budget across every namespace on the server (an upload past it answers 422; a seeded release past it is listed under rejected), and a release write whose body is not JSON answers 400 Problems parsing JSON. POST /__control/clock advances GitHub time and /__control/reply scripts provider responses. Use a fresh x-vibestack-namespace header, or ?run= for URL-only clients and browser pages; outside the default namespace every url and *_url value that is not a URI template, each Link target and each local Location carries ?run=." +
     (service === "surplusintelligence" ? " Model APIs: POST /v1/chat/completions (JSON or SSE; finish_reason length at max_tokens or max_completion_tokens; usage.buyer_cost_micro), POST /v1/responses and POST /anthropic/v1/messages, all answered from /__control/reply." : "")
 })), ...Object.entries(dataServices).map(([service,[kind,baseUrlEnv,notes,port]],index) => ({
-  service,kind,baseUrlEnv,port:port ?? 4334 + index,healthPath:"/__control/state",files:dataFiles,
+  service,kind,baseUrlEnv,port:port ?? 4334 + index,healthPath:"/__control/state",files:["emulators/data/index.ts"],
   startCommand:"node emulators/providers.ts " + service,
   notes:[notes,...markerNotes(service).map(marker => "Test credential " + marker + ".")].join(" ")
 })), ...commerce.map(([service,baseUrlEnv,port,module,notes,assets = []]) => ({
   service,kind:"http",baseUrlEnv,port,healthPath:"/__control/state",startCommand:"node emulators/providers.ts " + service,
-  files:[...providerFiles,fixtureServer,"emulators/data/markers.ts",...["commerce",module].map(id => "emulators/services/" + id + ".ts"),...assets],
+  files:[fixtureServer,"emulators/data/markers.ts",...["commerce",module].map(id => "emulators/services/" + id + ".ts"),...assets],
   notes:[notes,"Supply a local namespace via x-vibestack-namespace.",...markerNotes(service).map(marker => "Test credential " + marker + ".")].join(" ")
-})), ...gtm.map(([service,baseUrlEnv,port]) => ({
-  service,kind:"http",baseUrlEnv,port,healthPath:"/health",files:gtmFiles,
+})), ...gtm.map(([service,baseUrlEnv,port,module]) => ({
+  service,kind:"http",baseUrlEnv,port,healthPath:"/health",files:[posix.join("emulators/gtm",module + ".ts")],
   startCommand:"node emulators/gtm/service.ts " + service,
   notes:["Go-to-market loopback simulation. Start with pnpm gtm:provider " + service + ". Restart to clear state.",
     ...markerNotes(service).map(marker => "Test credential " + marker + "."),
@@ -297,8 +313,16 @@ const entries = [{
       "Instagram and Facebook Graph routes accept any version from v2.0 to v27.0 and resolve me to the token's account; graph.instagram.com content publishing (/{ig-user-id|me}/media, /media_publish, ?fields=status_code) and messaging (/{id|me}/messages, /conversations) share this origin. Graph calls take their parameters from the query string, a form body or JSON and access_token from the Authorization header or a parameter.",
       "POST /__control/seed {channel: instagram, sender} with Bearer rehearsal-instagram opens a 24-hour messaging window for that sender."] : []),
     ...(service === "professional" ? ["LinkedIn v2 also serves GET /v2/people/(id:{id}) and ?ids=List((id:...)), POST /v2/invitations (x-restli-id and x-linkedin-id), GET /v2/invitations?q=inviter (states or state, sources, invitees, invitations, timeFrame; every invitation sent through the API has source OTHER) and ?q=invitee (states or state, inviters, hasCustomizedMessage, timeFrame), GET /v2/invitations/{urn}, POST /v2/invitations?action=inviterClosingInvitation (WITHDRAW for a PENDING invitation; ABORT applies only to an UNSENT one, and every invitation is sent when created, so ABORT returns 422) and ?action=inviteeClosingInvitation (ACCEPT, IGNORE, REJECT or REPORT_SPAM, which leaves the invitation REJECTED, with each validationToken) and POST /v2/messages to first-degree connections. POST /__control/invitations {inviter: urn:li:person:{id}} seeds an invitation the member received; POST /__control/invitations/{urn} {status: ACCEPTED, IGNORED, REJECTED or WITHDRAWN} answers a sent one on the invitee's behalf."] : []),
-    ...(service === "instantly" ? ["GET /api/v2/emails with Authorization: Bearer rehearsal-instantly, eaccount=studio@field-notes.example, mode=emode_all, email_type=received, latest_of_thread=false and limit=1. Page with starting_after. POST /__control/second-page with mode throttle, fallback or malformed to affect the next page once. Read only."] : []),
-    ...(service === "engagement" ? ["Local interaction protocol. POST /interactions and GET /interactions/{key} with Authorization: Bearer engagement-fixture. Duplicate follows, likes and comments are refused. No external traffic."] : []),
+    ...(service === "marketing" ? ["Campaign lab. A person in the shared market decides each answer, and it arrives after POST /__control/clock {advance_ms}. POST /__control/outcomes {scope?, id, outcome} forces one outcome for one action."] : []),
+    ...(service === "mail" ? ["Gmail API: messages, threads, history, profile and drafts with Bearer rehearsal-gmail or rehearsal-gmail/{address}; messages/send with Bearer rehearsal-gmail-send or rehearsal-gmail-send/{address}. Replies, bounces and delay notices arrive in the sent thread after POST /__control/clock {advance_ms}."] : []),
+    ...(service === "instantly" ? ["Campaigns, leads, accounts, emails, replies and loopback webhooks under /api/v2 with Authorization: Bearer rehearsal-instantly. An active campaign sends as POST /__control/clock {advance_ms} moves time. GET /api/v2/emails takes eaccount=studio@field-notes.example, mode=emode_all, email_type=received, latest_of_thread=false and limit=1, then starting_after. POST /__control/second-page with mode throttle, fallback or malformed affects the next page once."] : []),
+    ...(service === "smartlead" ? ["Campaigns, sequences, leads, schedules, statistics, message history, email accounts and loopback webhooks under /api/v1 with ?api_key=rehearsal-smartlead. An active campaign sends as POST /__control/clock {advance_ms} moves time."] : []),
+    ...(service === "verifier" ? ["ZeroBounce: GET /v2/validate and /v2/getcredits and POST /v2/validatebatch with api_key=sim-zerobounce-api-key. Hunter: GET /v2/email-verifier, /v2/email-finder, /v2/domain-search and /v2/account with api_key=sim-hunter-api-key. Some addresses reported valid still bounce. POST /__control/quota {provider, credits?, refusals?}."] : []),
+    ...(service === "enrichment" ? ["People Data Labs: GET /v5/person/enrich and /v5/company/enrich with x-api-key: sim-pdl-api-key; no match is a free 404. Clay: POST the table webhook with x-clay-webhook-auth: sim-clay-webhook-token and a loopback callback_url, which receives the enriched row five market minutes later. POST /__control/quota {provider, credits?, refusals?}."] : []),
+    ...(service === "booking" ? ["Calendly v2: event types, available times, scheduled events, invitees, cancellations, no-shows and signed loopback webhooks with Authorization: Bearer rehearsal-calendly. An invitee books at /field-notes/15min or /field-notes/30min without a token. GET /__control/webhooks lists deliveries."] : []),
+    ...(service === "discovery-pages" ? ["Read-only search pages at /crunchbase, /kickstarter and /producthunt with ?q= and ?page=, plus company, project and product details. The companies are the shared market's."] : []),
+    ...(service === "world" ? ["The market behind every GTM service in startGtmSuite: GET /__control/violations, /timeline, /truth and /inbox?account=; POST /__control/clock {advance_ms}, /__control/faults {kind, fromMs?, toMs?, rate?, channel?}, /__control/outcomes {to, outcome, channel?} and /__control/reset {seed?, kind?, companies?}. Started alone it holds a market of its own."] : []),
+    ...(service === "engagement" ? ["Local interaction protocol. POST /interactions and GET /interactions/{key} with Authorization: Bearer engagement-fixture. Duplicate follows, likes and comments are refused. GET /accounts/{account}/notifications lists accepts, follow-backs and replies. No external traffic."] : []),
     ...(service === "outreach" ? ["Fictional employer and job feeds, practice application forms, Eventbrite and Luma discovery, Discord, Telegram and Slack broadcasts. See qa/gtm-outreach.mjs for synthetic credentials."] : []),
     ...(service === "apollo" ? ["POST /api/v1/mixed_companies/search searches fictional employers with one synthetic credit per page. POST /api/v1/mixed_people/search serves the legacy people search shape. people/match resolves by id, then email or hashed_email, then linkedin_url; names are hints and obfuscated last names match their initial."] : [])].join(" ")
 })), {
@@ -310,19 +334,19 @@ const entries = [{
   notes:"The Network agent sandbox. GET /_mock/catalog lists website paths and API routes. Add --json for the local environment. Stateful APIs, browser sites under /web, Gmail at /gmail, signed Cloud callbacks and a seeded population. Use x-vibestack-namespace for isolation. POST /__control/reset resets a namespace. GET /__control/requests lists traffic."
 }, {
   service:"x",kind:"http",baseUrlEnv:"X_API_BASE_URL",port:4490,healthPath:"/__control/state",startCommand:"node emulators/providers.ts x",
-  files:[...providerFiles,fixtureServer,"emulators/data/markers.ts",...xFiles,...["x","x-ads","commerce","callbacks",shared].map(id => "emulators/services/" + id + ".ts")],
+  files:[fixtureServer,"emulators/data/markers.ts",...xFiles,...["x","x-ads","commerce","callbacks",shared].map(id => "emulators/services/" + id + ".ts")],
   notes:["X API v2 at X_API_BASE_URL (api.x.com, upload.twitter.com and the x.com OAuth pages share the origin): users (me, by id, by username), tweets (lookup, create with reply, quote, poll and up to 4 photos or 1 GIF or video, delete), search/recent, user and mention timelines, timelines/reverse_chronological, followers, following, liked_tweets, liking_users, retweeted_by, likes, retweets, follows, DMs (one-to-one and POST /2/dm_conversations groups) and media upload (one-shot POST /2/media/upload, initialize/append/finalize and STATUS, and v1.1 /1.1/media/upload.json).",
     "OAuth 2.0 PKCE: GET /i/oauth2/authorize (loopback redirect_uri, S256 or plain) and POST /2/oauth2/token (authorization_code and refresh_token with offline.access, 7200 s tokens), POST /2/oauth2/revoke; app-only POST /oauth2/token with the API key and secret; OAuth 1.0a HMAC-SHA1 user context.",
     "Every rate-limited response carries x-rate-limit-limit, x-rate-limit-remaining and x-rate-limit-reset over 15-minute windows and answers 429 when a window is spent; POST /__control/clock {advance_ms} moves time. POST /__control/act {actor_id, action: like, retweet, follow, reply, mention or dm, target, text?} makes a fixture user other than the account act through the same paths, so the result shows in liking_users, retweeted_by, followers, mentions, the home timeline and dm_events; each actor sees protected tweets only through its own follow edges, replies honor the parent's reply_settings (403 otherwise), DM text stops at 10,000 characters (dm-text-too-long), a conversation's dm_events answer 403 to non-participants, and only media upload routes take bodies over 8 MB (413); seeded tweets carry like and retweet edges that match their public_metrics. The v2 one-shot POST /2/media/upload requires media_category and takes only media, media_category and additional_owners, and answers image {image_type, w, h} or video {video_type}; one-shot tweet_gif stops at 5 MB, chunked at 15 MB, video at 512 MB. Chunked uploads keep segment lengths and a 64 KiB head of the lowest segment indexes, whatever order they arrive in, rather than payloads, FINALIZE checks the summed lengths against total_bytes, segment_index runs 0 to 9999 and a segment holds up to 8 MB multipart or 4 MB base64 (400 otherwise). Media upload keeps raw multipart bytes (filename-less octet-stream parts included), accepts v1.1 CamelCase media_category values, holds at most 1000 live items (429) and 64 concurrent upload sessions per namespace (413); tweets, DMs, group conversations and OAuth grants stop at 1000 (429).",
     ...markerNotes("x").map(marker => "Test credential " + marker + ".")].join(" ")
 }, ...chain.map(([service,baseUrlEnv,port,modules,notes]) => ({
   service,kind:"http",baseUrlEnv,port,healthPath:"/__control/state",startCommand:"node emulators/providers.ts " + service,
-  files:[...providerFiles,fixtureServer,"emulators/data/markers.ts",...[...modules,shared].map(id => "emulators/services/" + id + ".ts")],
+  files:[fixtureServer,"emulators/data/markers.ts",...[...modules,shared].map(id => "emulators/services/" + id + ".ts")],
   notes:[notes,"Supply a local namespace via x-vibestack-namespace.",...markerNotes(service).map(marker => "Test credential " + marker + ".")].join(" ")
 })), {
   service:"tls-front",kind:"http",baseUrlEnv:"TLS_FRONT_URL",port:4443,healthPath:"/__control/state",
   startCommand:"node emulators/providers.ts tls-front",
-  files:[...providerFiles,fixtureServer,"emulators/services/tls-front.ts","emulators/services/x509.ts","emulators/services/threat-feeds.ts","src/catalog.ts","src/surfaces.json"],
+  files:[fixtureServer,"emulators/services/tls-front.ts","emulators/services/x509.ts","emulators/services/threat-feeds.ts","src/catalog.ts","src/surfaces.json"],
   notes:["HTTPS for the real API hostnames (api.github.com, github.com, accounts.google.com, oauth2.googleapis.com, gmail.googleapis.com, www.googleapis.com, api.stripe.com, api.openai.com, lookups.twilio.com and the rest in GET /__control/state), answered by the emulators on their manifest ports or the loopback origins in their base URL variables.",
     "Trust the CA from GET /__control/ca.pem (NODE_EXTRA_CA_CERTS, curl --cacert, a device's user CA store); it is generated at start, name-constrained to the routed hosts and replaced on restart.",
     "Reach it as an HTTP proxy (HTTPS_PROXY=TLS_FRONT_URL with NODE_USE_ENV_PROXY=1, or the PAC file at GET /__control/proxy.pac, which sends only routed https hosts through it), or connect with TLS and the real host as SNI when the name resolves to this port.",
@@ -337,13 +361,13 @@ const entries = [{
 }, {
   service:"beacondb",kind:"maps",baseUrlEnv:"BEACONDB_BASE_URL",port:4444,healthPath:"/__control/state",
   startCommand:"node emulators/providers.ts beacondb",
-  files:[...providerFiles,fixtureServer,"emulators/services/beacondb.ts","emulators/services/infra.ts"],
+  files:[fixtureServer,"emulators/services/beacondb.ts","emulators/services/infra.ts"],
   notes:["BeaconDB (Ichnaea / Google Geolocation API shape), keyless: POST /v1/geolocate with considerIp, fallbacks {lacf, ipf}, radioType, wifiAccessPoints [{macAddress, signalStrength, age, ssid}] and cellTowers [{radioType, mobileCountryCode, mobileNetworkCode, locationAreaCode, cellId}] answers 200 {location:{lat,lng}, accuracy} (plus fallback: lacf for a location-area match) or 404 {error:{errors:[{domain:geolocation, reason:notFound}], code:404}}.",
     "A WiFi fix needs two or more known access points; _nomap SSIDs are ignored; loopback callers have no IP fallback. Fixture BSSIDs " + Object.keys(beaconFixtures.wifi).join(", ") + " and cells " + Object.keys(beaconFixtures.cells).join(", ") + " (radio:mcc:mnc:lac:cid) sit in a synthetic town near 37.771,-122.419.",
     "POST /v2/geosubmit {items:[{position:{latitude, longitude, accuracy}, wifiAccessPoints, cellTowers}]} teaches the run namespace new networks."].join(" ")
 }, {
   service:"mail-server",kind:"http",baseUrlEnv:"MAIL_SERVER_BASE_URL",port:4440,healthPath:"/__control/state",startCommand:"node emulators/providers.ts mail-server",
-  files:[...providerFiles,fixtureServer,"emulators/data/markers.ts",...["mail-server","mail-store","mail-imap","mail-smtp","mail-caldav","mail-autoconfig","mail","recurrence","calendar"].map(id => "emulators/services/" + id + ".ts")],
+  files:[fixtureServer,"emulators/data/markers.ts",...["mail-server","mail-store","mail-imap","mail-smtp","mail-caldav","mail-autoconfig","mail","recurrence","calendar"].map(id => "emulators/services/" + id + ".ts")],
   notes:["IMAP4rev1 on " + autoconfigServers.host + ":" + autoconfigServers.imap + " and SMTP submission on " + autoconfigServers.host + ":" + autoconfigServers.smtp + " (plain, as mail-autoconfig advertises) when started on its own port; with PORT=0 both take free ports, listed under servers in /__control/state and in this origin's /.well-known/autoconfig/mail/config-v1.1.xml.",
     "Every address at a reserved example domain (example.com, example.net, example.org, *.example, *.test) is a mailbox with INBOX, Sent, Drafts, Trash, Junk and Archive and a seeded CalDAV calendar. Sign in with the address and an app password: POST /__control/app-passwords {address} issues one (xxxx-xxxx-xxxx-xxxx); anything else is refused (IMAP NO [AUTHENTICATIONFAILED], SMTP 535 5.7.8, CalDAV 401).",
     "IMAP: LOGIN, AUTHENTICATE PLAIN (SASL-IR), CAPABILITY, ID, NAMESPACE, LIST/LSUB with SPECIAL-USE attributes, STATUS, SELECT, EXAMINE, CREATE, DELETE, RENAME, APPEND (APPENDUID), FETCH and UID FETCH (FLAGS, UID, INTERNALDATE, RFC822.SIZE, ENVELOPE, BODYSTRUCTURE, BODY[...] and BODY.PEEK[...] sections with partials), SEARCH and UID SEARCH, STORE, COPY and MOVE (COPYUID), EXPUNGE, UID EXPUNGE, CLOSE, UNSELECT and IDLE, which reports new mail as EXISTS.",
@@ -352,7 +376,7 @@ const entries = [{
     ...markerNotes("mail-server").map(marker => "Test credential " + marker + ".")].join(" ")
 }, {
   service:"telegram-mtproto",kind:"http",baseUrlEnv:"TELEGRAM_MTPROTO_ORIGIN",port:4450,healthPath:"/__control/state",startCommand:"node emulators/providers.ts telegram-mtproto",
-  files:[...providerFiles,fixtureServer,"emulators/data/markers.ts","emulators/services/mtproto.host.ts",...["telegram-mtproto","media",shared].map(id => "emulators/services/" + id + ".ts")],
+  files:[fixtureServer,"emulators/data/markers.ts","emulators/services/mtproto.host.ts",...["telegram-mtproto","media",shared].map(id => "emulators/services/" + id + ".ts")],
   notes:["MTProto 2.0 test DC for Telegram user-account clients built for API layers 200 through 236, such as mtcute 0.32.8 (layer 233) and 0.32.9 (layer 236). Each connection keeps the layer of its invokeWithLayer and receives every constructor (users, chats, messages, dialogs, notify settings, config, auth.* and updates.*) with that layer's constructor id and fields from the public TL schema history; a layer below 200 or above 236 is answered with rpc_error 400 CONNECTION_LAYER_INVALID.",
     "One port answers HTTP, WebSocket /apiws and /apiws_test (obfuscated intermediate, as web clients send) and raw TCP (abridged, intermediate, padded intermediate, full or obfuscated): give every DC the address 127.0.0.1 and this port, or rewrite wss://<dc>.web.telegram.org/apiws to ws://127.0.0.1:<port>/apiws. WebSocket upgrades from a non-loopback Origin are refused, a transport packet over 2 MiB closes the connection after transport error -429, and gzip_packed bodies unpack to at most 16 MiB per message (INPUT_REQUEST_TOO_LONG).",
     "Clients must trust the emulator's RSA key from GET /mtproto/server-key.pem (fingerprint " + BigInt.asUintN(64,telegramServerKey().fingerprint).toString(16) + "), for example with mtcute addPublicKey.",
@@ -365,7 +389,8 @@ const entries = [{
     "Secret chats follow core.telegram.org/api/end-to-end: messages.getDhConfig (g 3, the 2048-bit MTProto prime, version 1, dhConfigNotModified for version 1, random_length 0 to 1024 or RANDOM_LENGTH_INVALID), requestEncryption (g_a within 2^1984 of 1 and p, DH_G_A_INVALID; bots and yourself USER_ID_INVALID; RANDOM_ID_DUPLICATE), acceptEncryption (ENCRYPTION_ALREADY_ACCEPTED or ENCRYPTION_ALREADY_DECLINED; the accepting device keeps the chat and the user's other devices get encryptedChatDiscarded), discardEncryption, sendEncrypted and sendEncryptedService (data starting with the chat's key_fingerprint and a 16-byte msg_key, padded to 16 bytes and at most 64 KiB: DATA_INVALID, DATA_TOO_LONG, ENCRYPTION_DECLINED after a discard) and receivedQueue. updateEncryption and updateNewEncryptedMessage reach the right device live; updates.getState and getDifference carry that device's qts and its last 100 unacknowledged encrypted messages.",
     ...markerNotes("telegram-mtproto").map(marker => "Test credential " + marker + ".")].join(" ")
 }].map(entry => {
-  const files = importClosure(root,entry.files.map(source))
+  const code = importClosure(root,entry.files.map(source))
+  const files = [...new Set([...code,...assets.flatMap(([reader,names]) => code.includes(reader) ? names : [])])]
   return {...entry, startCommand:entry.startCommand.replace(/^node (\S+)/,(_,script) => "node --import vibelang/register " + source(script)),
     files, provider:"vibestack-custom", status:"unverified", contractHash:computeContractHash(root,files)}
 })

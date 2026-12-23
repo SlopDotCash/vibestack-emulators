@@ -168,3 +168,5 @@ project); the vibestack repository's own tools, tests and CI in
 `vibestack device --capacitor|--tauri|--uniffi` runs device tooling locally
 ([README.md, Commands](README.md#commands)).
 <!-- vibestack:end -->
+
+[`simulate`](.agents/skills/simulate/SKILL.md) loads when you rehearse outreach against the invented market or add a go-to-market emulator.

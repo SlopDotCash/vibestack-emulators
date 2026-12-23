@@ -3,6 +3,7 @@ import { sendBytes, sendJson } from "vibestack/emulate";
 import { encodedPolyline } from "./google-maps.vibe";
 import { metersBetween, type LatLng } from "./venues.vibe";
 import { ALDERBROOK, SOUTH, WEST, fixed, houses, nodes, park, poiAt, pois, station, town, ways } from "./osm-world.vibe";
+import { fixedText, jsonText } from "../text.host.ts";
 
 type Address = Readonly<Record<string, string>>;
 type Area = readonly [osm: string, rank: number, kind: string, name: string, lat: string, lon: string, box: readonly [number, number, number, number], address: Address, importance: number, extratags: Address];
@@ -21,7 +22,7 @@ const areas: readonly Area[] = [
   ["R148838", 4, "country", "United States", "39.7837304", "-100.445882", [24.9493, 49.5904, -125.0011, -66.9326], us, 0.93, { wikidata: "Q30" }],
   ["R62149", 4, "country", "United Kingdom", "54.7023545", "-3.2765753", [49.8823, 60.8606, -8.6493, 1.7627], gb, 0.92, { wikidata: "Q145" }],
   ["R443174", 4, "country", "Philippines", "12.7503486", "122.7312101", [4.2259, 21.3217, 116.7, 126.8072], ph, 0.84, { wikidata: "Q928" }],
-  ["R19000001", 16, "town", ALDERBROOK.name, ALDERBROOK.center.latitude.toFixed(7), ALDERBROOK.center.longitude.toFixed(7), ALDERBROOK.box, { town: ALDERBROOK.name, ...california }, 0.35, { population: String(ALDERBROOK.population) }],
+  ["R19000001", 16, "town", ALDERBROOK.name, fixedText(ALDERBROOK.center.latitude, 7), fixedText(ALDERBROOK.center.longitude, 7), ALDERBROOK.box, { town: ALDERBROOK.name, ...california }, 0.35, { population: String(ALDERBROOK.population) }],
 ];
 
 const osmTypes: Readonly<Record<string, string>> = { N: "node", W: "way", R: "relation" };
@@ -263,14 +264,14 @@ function described(legs: readonly (readonly Step[])[], encoded: boolean, withIns
         const sign = delta < 0 ? -magnitude : magnitude;
         instructions.push({ distance: step.meters, sign, interval: [points.length - 1, points.length], street_name: step.name,
           text: `${sign < 0 ? text.replace("right", "left") : text} ${step.name}`, time: step.seconds * 1000,
-          ...(instructions.length === 0 ? { heading: Number(direction.toFixed(2)) } : {}) });
+          ...(instructions.length === 0 ? { heading: Number(fixedText(direction, 2)) } : {}) });
       }
       heading = direction;
       points.push(step.to);
     }
     const end = points.length - 1;
     instructions.push(leg === legs.length - 1
-      ? { distance: 0, sign: 4, interval: [end, end], text: "Arrive at destination", time: 0, street_name: "", ...(heading === undefined ? {} : { last_heading: Number(heading.toFixed(2)) }) }
+      ? { distance: 0, sign: 4, interval: [end, end], text: "Arrive at destination", time: 0, street_name: "", ...(heading === undefined ? {} : { last_heading: Number(fixedText(heading, 2)) }) }
       : { distance: 0, sign: 5, interval: [end, end], text: `Waypoint ${leg + 1}`, time: 0, street_name: "" });
   });
   const all = legs.flat();
@@ -279,10 +280,10 @@ function described(legs: readonly (readonly Step[])[], encoded: boolean, withIns
   const line = (list: readonly LatLng[]) => encoded ? encodedPolyline(list) : { type: "LineString", coordinates: list.map(point => [point.longitude, point.latitude]) };
   const box = boxAround(points.length > 0 ? points : waypoints, 0);
   return {
-    distance: Number(distance.toFixed(3)), weight: Number(seconds.toFixed(6)), time: Math.round(seconds * 1000), transfers: 0, points_encoded: encoded,
+    distance: Number(fixedText(distance, 3)), weight: Number(fixedText(seconds, 6)), time: Math.round(seconds * 1000), transfers: 0, points_encoded: encoded,
     ...(encoded ? { points_encoded_multiplier: 1e5 } : {}), bbox: [box[2], box[0], box[3], box[1]],
     ...(withPoints ? { points: line(points), snapped_waypoints: line(waypoints) } : {}),
-    ...(withPoints && withInstructions ? { instructions: instructions.map(row => ({ ...row, distance: Number(Number(row.distance).toFixed(3)), time: Math.round(Number(row.time)) })) } : {}),
+    ...(withPoints && withInstructions ? { instructions: instructions.map(row => ({ ...row, distance: Number(fixedText(Number(row.distance), 3)), time: Math.round(Number(row.time)) })) } : {}),
     legs: [], details: {}, ascend: 0, descend: 0,
   };
 }
@@ -346,7 +347,7 @@ function graphhopper(method: string, params: URLSearchParams, payload: unknown) 
     const listed = Array.isArray(body.points) ? body.points : [];
     for (const value of listed) {
       if (!Array.isArray(value) || value.length < 2 || !value.slice(0, 2).every(part => typeof part === "number" && Number.isFinite(part))) {
-        return ghError(`Cannot parse point '${JSON.stringify(value)}'`, "java.lang.IllegalArgumentException");
+        return ghError(`Cannot parse point '${jsonText(value)}'`, "java.lang.IllegalArgumentException");
       }
       points.push({ latitude: Number(value[1]), longitude: Number(value[0]) });
     }

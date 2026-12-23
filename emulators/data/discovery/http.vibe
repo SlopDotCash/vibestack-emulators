@@ -1,4 +1,5 @@
 import { respond } from "./http.host.ts"
+import { jsonText } from "../../text.host.ts"
 
 export { respond }
 
@@ -13,7 +14,7 @@ export function jsonResponse(
   status = 200,
   headers: Record<string, string> = {},
 ): Response {
-  return respond(JSON.stringify(data), {
+  return respond(jsonText(data), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",

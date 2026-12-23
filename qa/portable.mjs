@@ -17,7 +17,7 @@ const full = name === "vibestack-emulators"
 const { entries } = JSON.parse(readFileSync(file("emulators/manifest.json"),"utf8"))
 const services = entries.filter(e => e.service !== "websites")
 assert.deepEqual(entries.filter(e => e.kind === "website").map(e => e.service),["websites"])
-assert.equal(services.length,full ? 104 : 90)
+assert.equal(services.length,full ? 110 : 90)
 for (const id of ["instantly", "engagement", "outreach"]) {
   assert.equal(services.filter(entry => entry.service === id).length,full ? 1 : 0,id)
 }
@@ -258,7 +258,7 @@ for (const id of Object.keys(providers)) {
 }
 await runDataSmoke()
 const gtm = full ? await (await import("./gtm.mjs")).runGtmSmoke() : []
-const portable = [...Object.keys(providers),...await runPlatformSmoke(),...gtm]
+const portable = [...new Set([...Object.keys(providers),...await runPlatformSmoke(),...gtm])]
 if (full) {
   const { bootSimulationMode } = await import(file("emulators/thenetwork/index.ts"))
   const sim = await bootSimulationMode({ seed:42, port:0, installGlobalFetch:false })

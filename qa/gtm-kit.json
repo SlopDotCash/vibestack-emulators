@@ -23,7 +23,40 @@
     "qa/gtm-traffic.mjs",
     "qa/gtm-instantly.mjs",
     "qa/gtm-outreach.mjs",
-    "qa/gtm-engagement.mjs"
+    "qa/gtm-engagement.mjs",
+    "qa/gtm-market.mjs",
+    "emulators/gtm/service.vibe",
+    "emulators/gtm/service.host.ts",
+    "emulators/gtm/fixtures/agent-fixture.mjs",
+    "emulators/gtm/fixtures/bluesky-receipt.json",
+    "emulators/gtm/fixtures/board-evidence.json",
+    "emulators/gtm/fixtures/anonymous-reads.json",
+    "emulators/gtm/fixtures/captures/ashbyhq/public-jobs.json",
+    "emulators/gtm/fixtures/captures/bsky/public-post.json",
+    "emulators/gtm/fixtures/captures/bsky/public-profile.json",
+    "emulators/gtm/fixtures/captures/greenhouse/public-jobs.json",
+    "emulators/gtm/fixtures/captures/himalayas/public-jobs.json",
+    "emulators/gtm/fixtures/captures/jobicy/public-jobs.json",
+    "emulators/gtm/fixtures/captures/lever/public-jobs.json",
+    "emulators/gtm/fixtures/captures/mastodon/public-post.json",
+    "emulators/gtm/fixtures/captures/mastodon/public-profile.json",
+    "emulators/gtm/fixtures/captures/remoteok/public-jobs.json",
+    "emulators/gtm/fixtures/captures/remotive/public-jobs.json",
+    "emulators/gtm/fixtures/captures/smartrecruiters/public-jobs.json",
+    "emulators/gtm/fixtures/captures/weworkremotely/public-jobs.json",
+    "emulators/gtm/fixtures/captures/workable/public-jobs.json",
+    "emulators/gtm/fixtures/mastodon-receipt.json",
+    "emulators/gtm/fixtures/provider-http.host.ts",
+    "emulators/gtm/fixtures/provider-http.vibe",
+    "emulators/gtm/fixtures/provider-responses.vibe",
+    "emulators/gtm/fixtures/reports/search-performance-after.csv",
+    "emulators/gtm/fixtures/reports/search-performance-before.csv",
+    "emulators/gtm/fixtures/research.host.ts",
+    "emulators/gtm/fixtures/research.vibe",
+    "emulators/gtm/fixtures/traffic-failures.json",
+    "emulators/gtm/fixtures/traffic.json",
+    "emulators/gtm/web/lab-conversations.vibe",
+    "emulators/gtm/web/lab-reference.vibe"
   ],
   "reviewed": "2026-12-23",
   "scope": "Local probes cover required fields and refusals. Separate replay suites compare the observed shapes of ten public job feeds, four social reads and anonymous diagnostic or denial responses. No authentication, application, messaging, publishing, ad spend or registry update occurs on a replay.",
@@ -49,8 +82,8 @@
       ]
     },
     "mail": {
-      "minimum": "Gmail full and projected profile, integer message and thread totals, history ID, Draft, separate Message, Sent thread and Message-ID via metadata.",
-      "localOnly": "Mailbox history advances on observed changes to the local message index. The draft capability refuses submission. Google gmail.compose also permits sending. No OAuth, history feed or delivery evidence.",
+      "minimum": "Gmail profile, integer message and thread totals, Draft, Message, Sent thread, message search, thread and history lists. Replies, bounces and delay notices join the sent thread with In-Reply-To and References.",
+      "localOnly": "Replies come from the shared market and arrive only after the control clock moves. A separate token sends; the draft token is refused. Google gmail.compose also permits sending. No OAuth, attachments or label changes.",
       "sources": [
         "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/getProfile",
         "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/create",
@@ -59,6 +92,8 @@
         "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads/get",
         "https://developers.google.com/workspace/gmail/api/auth/scopes",
         "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get",
+        "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list",
+        "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.history/list",
         "https://developers.google.com/workspace/gmail/api/guides/handle-errors"
       ]
     },
@@ -92,7 +127,7 @@
     },
     "professional": {
       "minimum": "LinkedIn member ID, text post, one 201 x-restli-id and exact reader-visible author, copy and visibility.",
-      "localOnly": "Protocol and marketing version pinned to the adapter. No member rights or access tier check.",
+      "localOnly": "Protocol and marketing version pinned to the adapter. Invitations and messages reach people in the shared market. No member rights or access tier check.",
       "sources": [
         "https://learn.microsoft.com/en-us/linkedin/shared/integrations/people/profile-api",
         "https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api"
@@ -119,7 +154,7 @@
     },
     "marketing": {
       "minimum": null,
-      "localOnly": "Local form protocol. Lost ad acknowledgement, identical replay, altered budget conflict, one synthetic charge, STOP suppression and Craigslist refusal. No third-party website behavior.",
+      "localOnly": "Local form protocol. Lost ad acknowledgement, identical replay, altered budget conflict, one synthetic charge, a reply after the clock moves, STOP suppression and Craigslist refusal. No third-party website behavior.",
       "sources": []
     },
     "page-reels": {
@@ -135,8 +170,8 @@
       ]
     },
     "instantly": {
-      "minimum": "Read received Instantly v2 emails by mailbox, campaign and thread. Follow next_starting_after with starting_after, keeping the message, workspace and sender identities.",
-      "localOnly": "Two synthetic replies. Inject a one-shot throttle, incomplete body or malformed row on page two. No sending, enrollment, webhook delivery, account entitlement or live quota verification.",
+      "minimum": "Instantly v2 campaigns, leads, activation, sent and received emails by mailbox, campaign and thread, and next_starting_after paging.",
+      "localOnly": "Two replies from a finished earlier campaign, plus campaigns that send as the control clock moves. Webhooks reach loopback URLs only. Inject a one-shot throttle, incomplete body or malformed row on page two. No account entitlement or live quota verification.",
       "sources": [
         "https://api.instantly.ai/openapi/api_v2.json",
         "https://developer.instantly.ai/api-reference/schemas/email",
@@ -145,7 +180,7 @@
     },
     "engagement": {
       "minimum": null,
-      "localOnly": "Synthetic social interaction and receipt protocol for X, Instagram, LinkedIn, Facebook and TikTok. Refuses duplicate touches. No claim of provider API parity, permissions, publication or visibility.",
+      "localOnly": "Synthetic social interaction and receipt protocol for X, Instagram, LinkedIn, Facebook and TikTok. Refuses duplicate touches and a second pending invitation. No claim of provider API parity, permissions, publication or visibility.",
       "sources": [
         "emulators/gtm/api/engagement-emulator.vibe",
         "qa/gtm-engagement.mjs"
@@ -164,6 +199,119 @@
         "https://jobicy.com/jobs-rss-feed",
         "https://himalayas.app/api",
         "https://workable.readme.io/reference/jobs-1"
+      ]
+    },
+    "smartlead": {
+      "minimum": "Campaign create, sequence, schedule, sending account, lead upload, START and message history.",
+      "localOnly": "Campaigns send on the shared market as the control clock moves. Webhooks reach loopback URLs only. Shapes follow the public documentation and have not been compared with a live account.",
+      "sources": [
+        "https://api.smartlead.ai/reference"
+      ]
+    },
+    "verifier": {
+      "minimum": "ZeroBounce validate and Hunter account, domain search and email verifier, with credit refusal.",
+      "localOnly": "A share of addresses reported valid really bounces. Shapes follow the public documentation and have not been compared with a live account.",
+      "sources": [
+        "https://www.zerobounce.net/docs/",
+        "https://hunter.io/api-documentation/v2"
+      ]
+    },
+    "enrichment": {
+      "minimum": "People Data Labs company enrich with a free 404, and a Clay table webhook.",
+      "localOnly": "Enriched Clay rows go to a loopback callback after the control clock moves. Shapes follow the public documentation and have not been compared with a live account.",
+      "sources": [
+        "https://docs.peopledatalabs.com/",
+        "https://www.clay.com/"
+      ]
+    },
+    "booking": {
+      "minimum": "Calendly v2 user, event types, available times, invitee booking and the scheduled event.",
+      "localOnly": "Bookings land in the shared market. Webhooks reach loopback URLs only. Shapes follow the public documentation and have not been compared with a live account.",
+      "sources": [
+        "https://developer.calendly.com/api-docs"
+      ]
+    },
+    "discovery-pages": {
+      "minimum": "Searchable company, project and product pages.",
+      "localOnly": "Read-only pages built from shared market companies. No claim about Crunchbase, Kickstarter or Product Hunt markup.",
+      "sources": [
+        "emulators/gtm/web/discovery-pages.vibe"
+      ]
+    },
+    "world": {
+      "minimum": "Clock, faults, violations, hidden truth and reset for the shared market.",
+      "localOnly": "Harness control only. It imitates no provider.",
+      "sources": [
+        "emulators/world/service.vibe",
+        "spec/index.md"
+      ]
+    },
+    "blooio": {
+      "minimum": "Messaging v4 account, channels and one queued outbound message.",
+      "localOnly": "Fictional lines. Its people and messages are its own fixtures, outside the shared market.",
+      "sources": [
+        "https://docs.blooio.com/"
+      ]
+    },
+    "discord": {
+      "minimum": "REST v10 bot identity, guild channels, message create and readback.",
+      "localOnly": "One fictional guild. Its people and messages are its own fixtures, outside the shared market.",
+      "sources": [
+        "https://docs.discord.com/developers/resources/message",
+        "https://docs.discord.com/developers/resources/guild"
+      ]
+    },
+    "telegram": {
+      "minimum": "Bot API getMe, sendMessage and an unknown chat refusal.",
+      "localOnly": "Fictional chats. Its people and messages are its own fixtures, outside the shared market.",
+      "sources": [
+        "https://core.telegram.org/bots/api"
+      ]
+    },
+    "reddit": {
+      "minimum": "Subreddit listing with after paging and the generic user-agent refusal.",
+      "localOnly": "One fictional subreddit. Its people and messages are its own fixtures, outside the shared market.",
+      "sources": [
+        "https://www.reddit.com/dev/api/"
+      ]
+    },
+    "google": {
+      "minimum": "Refresh-token grant and a Calendar v3 event with readback. Gmail, Drive, People and Meet share the server.",
+      "localOnly": "Fictional accounts. Use mail for Gmail against the shared market. Its people and messages are its own fixtures, outside the shared market.",
+      "sources": [
+        "https://developers.google.com/identity/protocols/oauth2/web-server",
+        "https://developers.google.com/workspace/calendar/api/v3/reference/events/insert"
+      ]
+    },
+    "google-dns": {
+      "minimum": "DNS JSON answers for MX and TXT, and NXDOMAIN.",
+      "localOnly": "One fixture zone, example.test. POST /__control/records changes it.",
+      "sources": [
+        "https://developers.google.com/speed/public-dns/docs/doh/json"
+      ]
+    },
+    "mail-server": {
+      "minimum": "IMAP and SMTP listener addresses and the submission log.",
+      "localOnly": "The check reads the control routes. Message transfer is covered by the repository's mail protocol tests. Its people and messages are its own fixtures, outside the shared market.",
+      "sources": [
+        "https://www.rfc-editor.org/rfc/rfc3501",
+        "https://www.rfc-editor.org/rfc/rfc6409"
+      ]
+    },
+    "microsoft-graph": {
+      "minimum": "Signed-in user and message list with an OData page size.",
+      "localOnly": "One fictional tenant. Its people and messages are its own fixtures, outside the shared market.",
+      "sources": [
+        "https://learn.microsoft.com/en-us/graph/api/user-get",
+        "https://learn.microsoft.com/en-us/graph/api/user-list-messages"
+      ]
+    },
+    "discovery": {
+      "minimum": "Luma calendar events and an event guest behind the API key, and Hacker News search.",
+      "localOnly": "Fictional events and jobs. Meetup, Eventbrite, Yelp and job feeds share the server. Its people and messages are its own fixtures, outside the shared market.",
+      "sources": [
+        "https://docs.luma.com/reference/calendar-list-events",
+        "https://hn.algolia.com/api"
       ]
     }
   }

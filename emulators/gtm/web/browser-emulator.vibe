@@ -1,13 +1,19 @@
+// spec/index.md, "Story: Rehearse a market"
+import { Schema as S } from "effect";
 import { createFixtureServer } from "../../data/fixture-server.vibe";
 import type { ServerResponse } from "node:http";
 import { escapeHtml as html, sendHtml, sendJson, type ParsedRequest } from "vibestack/emulate";
 import {
-  accountStates, actionDigest, digest, forms, scenarios, story, surfaces, validateAction,
+  accountStates, actionDigest, digest, forms, laneOf, profileKinds, story, surfaces, validateAction,
   type AccountState, type BrowserAction, type BrowserOutcome, type BrowserReply,
 } from "./browser-surfaces.vibe";
 import { icon, tip, type LabIcon } from "./lab-icons.vibe";
 import { usd } from "./lab-catalog.vibe";
 import { labStyles } from "./lab-pages.vibe";
+import { createMarket, outcomes, type Market, type Outcome, type Receipt, type TouchKind } from "../../world/market.vibe";
+import { defaultScenario } from "../../world/scenario.vibe";
+import { answerControl } from "../../world/service.vibe";
+import { personAt, refusals, sentAs } from "../api/engagement-emulator.vibe";
 
 type Delivery = {
   scope: string;
@@ -20,20 +26,27 @@ type Delivery = {
   metrics?: BrowserOutcome["metrics"];
   revision: number;
   archived: boolean;
+  target: string;
+  sent?: { account: string; to: string; threadId: string; messageId: string };
 };
+const setbacks = ["timeout", "takeover", "reject"] as const;
+type Forced = Outcome | typeof setbacks[number];
+const digestText = S.String.check(S.isPattern(/^[a-f0-9]{64}$/));
+const outcomeBody = S.Struct({ scope: S.optionalKey(digestText), id: S.NonEmptyString.check(S.isMaxLength(512)), outcome: S.Literals([...outcomes, ...setbacks]) });
 
-function newState() {
+function newState(run: number) {
   return {
+    run,
     accounts: new Map<string, AccountState>(),
     deliveries: new Map<string, Delivery>(),
-    inboxes: new Map<string, BrowserReply[]>(),
-    stopped: new Set<string>(),
+    outcomes: new Map<string, Forced>(),
   };
 }
 
 type State = ReturnType<typeof newState>;
 const demoScope = digest(["demo", "operator"]);
-const kinds: Record<string, LabIcon> = { message: "send", research: "search", ad: "tag", generate: "image", submit: "upload", record: "list" };
+const kinds: Record<string, LabIcon> = { message: "send", research: "search", ad: "tag", generate: "image", submit: "upload", record: "list",
+  follow: "users", like: "heart", comment: "comment", connect: "plus" };
 const bind = `data-story="${html(story)}" data-quint="participate"`;
 const deskStyles = `*{box-sizing:border-box}body{margin:0;background:var(--canvas);color:var(--ink);font:16px/1.5 var(--font)}
   main{max-width:48rem;margin:auto;padding:var(--space-5) var(--space-4)}a{color:var(--accent)}p{overflow-wrap:anywhere;white-space:pre-wrap}
@@ -102,20 +115,18 @@ function samples(channel: string, kind: string, fields: string[], scope: string)
       <label>Action ID<input name="id" required></label>
       <label>${target}<input name="target" required></label>
       <label>Subject or title<input name="subject"></label>
-      <label>${body}<textarea name="body" required></textarea></label>
+      <label>${body}<textarea name="body"${profileKinds.includes(kind) ? "" : " required"}></textarea></label>
       <label>Budget in cents<input name="amountCents" type="number" min="0" value="0"></label>
-      <label>Test response<select name="scenario">${scenarios.map(value => `<option>${value}</option>`).join("")}</select></label>
       <button type="submit" ${bind}>${icon("send")}${submit}</button>
     </form>`;
 }
 
 function parseAction(req: ParsedRequest, channel: string, kind: string): BrowserAction | undefined {
-  const { productId, accountId, id, target, subject, body, amountCents, scenario: raw } = req.params;
-  const scenario = scenarios.find(value => value === raw);
+  const { productId, accountId, id, target, subject, body, amountCents } = req.params;
   if (typeof productId !== "string" || typeof accountId !== "string" || typeof id !== "string" ||
     typeof target !== "string" || typeof subject !== "string" || typeof body !== "string" ||
-    typeof amountCents !== "string" || !/^\d+$/.test(amountCents) || !scenario) return;
-  return { productId, accountId, id, channel, kind, target, subject, body, amountCents: Number(amountCents), scenario };
+    typeof amountCents !== "string" || !/^\d+$/.test(amountCents)) return;
+  return { productId, accountId, id, channel, kind, target, subject, body, amountCents: Number(amountCents) };
 }
 
 function testMetrics(action: BrowserAction) {
@@ -141,30 +152,49 @@ function resultText(action: BrowserAction) {
     case "submit": return "Submission queued for editorial review";
     case "edit": return "Revision saved";
     case "archive": return "Archived";
+    case "follow": return "Following";
+    case "like": return "Post liked";
+    case "connect": return "Invitation sent";
     default: return "Message accepted into the test outbox";
   }
 }
 
-function responseBody(action: BrowserAction) {
-  if (!["message", "post", "reply", "comment", "submit"].includes(action.kind)) return;
-  switch (action.scenario) {
-    case "stop": return "STOP. Please unsubscribe me and do not contact me again.";
-    case "bounce": return "Delivery failed. 550 5.1.1 Recipient address rejected.";
-    case "negative": return "No thanks, we are not interested. Please close this out.";
-    case "positive":
-      if (action.channel === "vc") return "Yes, this fits our thesis. Could you share the deck and meet next week?";
-      if (action.channel === "press") return "Yes, I cover this beat. Could you share the original data and a spokesperson?";
-      if (action.kind === "post") return "Sounds interesting. Can you show a practical example for a small team?";
-      return "I am interested. Can we set up a short call next week?";
-    case "silent":
-    case "reject":
-    case "takeover":
-    case "timeout":
-    case undefined: return;
-  }
+const deeds: Record<string, TouchKind> = { reply: "message", comment: "comment", message: "message", follow: "follow", like: "like", connect: "invite" };
+
+// spec/index.md, "Story: Rehearse a market / Nobody replies before delivery"
+function carry(market: Market, state: State, action: BrowserAction, scope: string, forced: Outcome | undefined): { receipt: Receipt; to: string } | undefined {
+  const lane = laneOf(action.channel);
+  if (!lane || !Object.hasOwn(deeds, action.kind) || (lane === "email" && action.kind === "comment")) return;
+  const earlier = action.kind === "reply" ? found(state, scope, action.target)?.sent : undefined;
+  const to = earlier?.to ?? (lane === "email" ? action.target.trim().toLowerCase() : personAt(market, lane, action.target)?.handles[lane as "linkedin"] ?? action.target);
+  if (lane === "email" && !/^[^\s@]+@[^\s@]+$/.test(to)) return;
+  if (forced) market.force(to, forced, lane);
+  const receipt = market.touch({
+    channel: lane, kind: lane === "email" ? "send" : deeds[action.kind], account: action.accountId, to, threadId: earlier?.threadId,
+    subject: action.subject, text: action.body, suppress: true,
+  });
+  if (!receipt.accepted && receipt.reason === "unknown-recipient" && !profileKinds.includes(action.kind)) return;
+  return { receipt, to };
 }
 
-function perform(req: ParsedRequest, res: ServerResponse, state: State, channel: string, kind: string, scope: string) {
+function found(state: State, scope: string, target: string) {
+  return state.deliveries.get(digest([scope, target])) ?? [...state.deliveries.values()].find(item => item.scope === scope && item.receipt === target);
+}
+
+function replies(market: Market, state: State, scope: string): BrowserReply[] {
+  const own = [...state.deliveries.values()].filter(item => item.scope === scope && item.sent);
+  const threads = new Map(own.map(item => [item.sent?.threadId, item] as const));
+  const messages = new Map(own.map(item => [item.sent?.messageId, item] as const));
+  return [...new Set(own.map(item => item.sent?.account ?? ""))].flatMap(account => market.inbox(account)).flatMap(row => {
+    const cause = threads.has(row.threadId) ? messages.get(row.inReplyTo ?? undefined) ?? threads.get(row.threadId) : undefined;
+    return cause ? [{ id: "reply-" + row.id, actionId: cause.id, from: row.from === cause.sent?.to ? cause.target : row.from, body: row.text }] : [];
+  });
+}
+
+function perform(req: ParsedRequest, res: ServerResponse, market: Market, state: State, channel: string, kind: string, scope: string) {
+  if ("scenario" in req.params) {
+    return outcome(res, "rejected", "The recipient decides the outcome. A test harness can set one at /__control/outcomes", undefined, false, 400);
+  }
   const action = parseAction(req, channel, kind);
   if (!action || digest([action.productId, action.accountId]) !== scope) return outcome(res, "rejected", "Invalid test account", undefined, false, 400);
   const invalid = validateAction(action);
@@ -176,40 +206,42 @@ function perform(req: ParsedRequest, res: ServerResponse, state: State, channel:
     if (prior.hash !== hash) return outcome(res, "rejected", "Action ID already used for different content", undefined, false, 409);
     return outcome(res, "confirmed", prior.text, prior, true);
   }
-  const contact = digest([scope, channel, action.target.trim().toLowerCase()]);
-  if (action.scenario === "takeover") return outcome(res, "takeover", "A person must verify the test account", undefined, false, 403);
-  if (action.scenario === "reject") return outcome(res, "rejected", "Provider declined the request", undefined, false, 422);
-  if (state.stopped.has(contact) && ["message", "reply"].includes(kind)) return outcome(res, "rejected", "Recipient unsubscribed", undefined, false, 403);
+  const forced = state.outcomes.get(key);
+  state.outcomes.delete(key);
+  if (forced === "takeover") return outcome(res, "takeover", "A person must verify the test account", undefined, false, 403);
+  if (forced === "reject") return outcome(res, "rejected", "Provider declined the request", undefined, false, 422);
   if (state.deliveries.size >= 10_000) return outcome(res, "rejected", "Reset this rehearsal before adding more test data", undefined, false, 429);
   if (kind === "edit" || kind === "archive") {
-    const current = state.deliveries.get(digest([scope, action.target])) ??
-      [...state.deliveries.values()].find(item => item.scope === scope && item.receipt === action.target);
+    const current = found(state, scope, action.target);
     if (!current || current.channel !== channel || current.archived || !["post", "ad", "record", "submit", "comment"].includes(current.kind)) {
       return outcome(res, "rejected", "No active item for this channel and account", undefined, false, 404);
     }
     current.revision += 1;
     current.archived = kind === "archive";
   }
+  const answer = outcomes.find(value => value === forced);
+  const sent = carry(market, state, action, scope, answer);
+  if (answer && answer !== "silent" && !sent) return outcome(res, "rejected", "Nobody in the market can give this outcome", undefined, false, 422);
+  const refused = sent?.receipt.accepted === false ? sent.receipt.reason : undefined;
+  if (refused && refused !== "lost-receipt") {
+    const [status, why] = refusals[refused];
+    return outcome(res, refused === "session-expired" ? "takeover" : "rejected", why, undefined, false, refused === "session-expired" ? 403 : status);
+  }
+  const trace = sentAs(market, action.accountId, sent?.receipt);
   const delivery: Delivery = {
+    target: action.target, ...(sent && trace ? { sent: { account: action.accountId, to: sent.to, threadId: trace.threadId, messageId: trace.messageId } } : {}),
     scope, channel, kind, id: action.id, hash, receipt: `sim-${channel}-${hash.slice(0, 24)}`, text: resultText(action),
     ...(kind === "ad" ? { metrics: testMetrics(action) } : {}), revision: 1, archived: false,
   };
   state.deliveries.set(key, delivery);
-  const body = responseBody(action);
-  if (body) {
-    const rows = state.inboxes.get(scope) ?? [];
-    rows.push({ id: `reply-${delivery.receipt}`, actionId: action.id, from: action.target, body });
-    state.inboxes.set(scope, rows);
-    if (action.scenario === "stop" || action.scenario === "bounce") state.stopped.add(contact);
-  }
-  if (action.scenario === "timeout") {
+  if (forced === "timeout" || refused) {
     res.destroy();
     return;
   }
   outcome(res, "confirmed", delivery.text, delivery);
 }
 
-function serve(req: ParsedRequest, res: ServerResponse, state: State) {
+function serve(req: ParsedRequest, res: ServerResponse, market: Market, state: State) {
   if (req.headers.host !== "127.0.0.1:" + String(res.socket?.localPort)) return outcome(res, "rejected", "Unknown rehearsal host", undefined, false, 403);
   if (req.pathname === "/health" && req.method === "GET") return sendJson(res, 200, { service: "gtm-rehearsal", version: 1 });
   if (req.method !== "GET" && req.method !== "POST") return outcome(res, "rejected", "Invalid method", undefined, false, 405);
@@ -220,7 +252,9 @@ function serve(req: ParsedRequest, res: ServerResponse, state: State) {
       const kind = id.endsWith("-ads") ? "ad" : ["image", "video", "chatgpt"].includes(id) ? "generate" :
         ["research", "seo", "aeo", "craigslist", "hackernews"].includes(id) ? "research" : id === "crm" ? "record" :
         ["press", "directory", "newswire"].includes(id) ? "submit" : "message";
-      groups.get(kind)?.push(`<a href="/action/${id}/${kind}" title="${html(info.label)}">${html(info.label)}</a>`);
+      const lane = laneOf(id);
+      const social = lane && lane !== "email" ? ["follow", "like", "comment", ...["linkedin", "facebook"].includes(id) ? ["connect"] : []] : [];
+      for (const name of [kind, ...social]) groups.get(name)?.push(`<a href="/action/${id}/${name}" title="${html(info.label)}">${html(info.label)}</a>`);
     }
     const sections = [...groups].map(([kind, links]) => `<section><h2>${icon(kinds[kind])}${html(forms.get(kind)?.[0] ?? kind)}</h2>
       <nav class="tiles" aria-label="${html(forms.get(kind)?.[0] ?? kind)}">${links.join("")}</nav></section>`);
@@ -234,7 +268,7 @@ function serve(req: ParsedRequest, res: ServerResponse, state: State) {
     if (found.hash !== req.query.hash) return outcome(res, "rejected", "Receipt belongs to different content", undefined, false, 409);
     return outcome(res, "confirmed", found.text, found, true);
   }
-  if (req.pathname === "/inbox" && req.method === "GET") return inbox(res, state.inboxes.get(scope) ?? []);
+  if (req.pathname === "/inbox" && req.method === "GET") return inbox(res, replies(market, state, scope));
   const [, route, channel, kind, ...extra] = req.pathname.split("/");
   const key = digest([scope, channel]);
   if (route === "session" && surfaces.has(channel) && !kind) return session(req, res, state, key);
@@ -249,23 +283,44 @@ function serve(req: ParsedRequest, res: ServerResponse, state: State) {
     return outcome(res, "takeover", status === "expired" ? "Session expired" : "Account requires human verification", undefined, false, 403);
   }
   if (req.method === "GET") return page(res, 200, samples(channel, kind, fields, scope));
-  perform(req, res, state, channel, kind, scope);
+  perform(req, res, market, state, channel, kind, scope);
 }
 
-export function startBrowserEmulator(port = 0) {
-  return createFixtureServer({
+const parse = S.decodeUnknownOption(outcomeBody, { onExcessProperty: "error" });
+function control(req: ParsedRequest, res: ServerResponse, market: Market, state: State) {
+  if (req.headers.host !== "127.0.0.1:" + String(res.socket?.localPort) || req.headers.origin !== undefined || req.headers.cookie !== undefined) {
+    return sendJson(res, 403, { error: "Local tools only" });
+  }
+  const forced = req.method === "POST" && req.pathname === "/__control/outcomes" ? parse(req.body) : undefined;
+  if (forced?._tag === "Some") {
+    const { scope = demoScope, id, outcome: value } = forced.value;
+    state.outcomes.set(digest([scope, id]), value);
+    return sendJson(res, 200, { scope, id, outcome: value });
+  }
+  const { method, pathname, query, body } = req;
+  return answerControl(market, { method, pathname, query, body }).then(({ status, data }) => sendJson(res, status, data));
+}
+
+export async function startBrowserEmulator(port = 0, market: Market = createMarket(defaultScenario)) {
+  const server = await createFixtureServer<State>({
     options: { host: "127.0.0.1", port, maxBodyBytes: 256 * 1024, maxRequestLog: 1 },
-    createInitial: newState,
+    createInitial: () => newState(market.runs()),
     serializeState: state => ({
       deliveries: state.deliveries.size,
-      replies: [...state.inboxes.values()].reduce((sum, rows) => sum + rows.length, 0),
+      replies: [...new Set([...state.deliveries.values()].map(item => item.scope))].reduce((sum, scope) => sum + replies(market, state, scope).length, 0),
       revisions: [...state.deliveries.values()].reduce((sum, item) => sum + item.revision - 1, 0),
       archived: [...state.deliveries.values()].filter(item => item.archived).length,
       spentCents: [...state.deliveries.values()].reduce((sum, item) => sum + (item.metrics?.spentCents ?? 0), 0),
     }),
+    async onControl(req, res, ctx) {
+      await control(req, res, market, ctx.getState(req.namespace));
+      return true;
+    },
     onRequest(req, res, ctx) {
       ctx.requests.clear();
-      serve(req, res, ctx.getState(req.namespace));
+      if (ctx.getState(req.namespace).run !== market.runs()) ctx.setState(newState(market.runs()), req.namespace);
+      serve(req, res, market, ctx.getState(req.namespace));
     },
   });
+  return { ...server, market };
 }

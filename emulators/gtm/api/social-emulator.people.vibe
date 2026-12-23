@@ -1,0 +1,201 @@
+// spec/index.md, "Story: Rehearse a market"
+import { Schema as S } from "effect";
+import { xTooMany, xUnauthorized } from "./x-api.vibe";
+import { decodeBase64, encodeBase64 } from "./shared.host.ts";
+import type { Market, Receipt } from "../../world/market.vibe";
+
+type Answer = { readonly status: number; readonly body: object } | "lost";
+type Row = Record<string, unknown>;
+type Post = { readonly id: string; readonly text: string; readonly author_id: string; readonly created_at: string };
+type Listed = { readonly id: string; readonly atMs: number; readonly view: Row };
+type Hooks = { readonly owner: string; readonly mint: () => string; readonly posted: (id: string) => void };
+const account = "studio_rehearse";
+const ok = (data: unknown, status = 200): Answer => ({ status, body: { data } });
+const eventId = (id: string) => "189" + String(Number.parseInt(id.slice(-8), 16)).padStart(16, "0");
+const digits = S.String.check(S.isPattern(/^\d{1,19}$/));
+const followBody = S.decodeUnknownOption(S.Struct({ target_user_id: digits }), { onExcessProperty: "error" });
+const likeBody = S.decodeUnknownOption(S.Struct({ tweet_id: digits }), { onExcessProperty: "error" });
+const replyBody = S.decodeUnknownOption(S.Struct({ text: S.NonEmptyString.check(S.isMaxLength(280)), reply: S.Struct({ in_reply_to_tweet_id: digits }) }), { onExcessProperty: "error" });
+const messageBody = S.decodeUnknownOption(S.Struct({ text: S.NonEmptyString.check(S.isMaxLength(10_000)) }), { onExcessProperty: "error" });
+const invalid: Answer = { status: 400, body: { title: "Invalid Request", type: "https://api.twitter.com/2/problems/invalid-request", detail: "One or more parameters to your request was invalid.",
+  errors: [{ message: "The request body is invalid." }] } };
+
+function refusal(receipt: Receipt): Answer | undefined {
+  if (receipt.accepted || receipt.reason === "already-following") return;
+  switch (receipt.reason) {
+    case "lost-receipt": return "lost";
+    case "throttle": return { status: 429, body: xTooMany };
+    case "session-expired": return { status: 401, body: xUnauthorized };
+    case "provider-down": return { status: 503, body: { title: "Service Unavailable", type: "about:blank", status: 503, detail: "Service Unavailable" } };
+    default: return { status: 403, body: { title: "Forbidden", type: "about:blank", status: 403, detail: "You are not permitted to perform this action." } };
+  }
+}
+
+function paged(url: URL, listed: readonly Listed[], usual: number) {
+  const query = url.searchParams;
+  const [since, until] = [query.get("since_id"), query.get("until_id")];
+  const place = (id: string | null) => id === null ? -1 : listed.findIndex(row => row.id === id);
+  const [last, first] = [place(since), place(until)];
+  const longer = (a: string, b: string) => a.length - b.length || (a < b ? -1 : Number(a > b));
+  const [fromMs, toMs] = [Date.parse(query.get("start_time") ?? ""), Date.parse(query.get("end_time") ?? "")];
+  const rows = listed.filter((row, n) => (since === null || (last < 0 ? longer(row.id, since) > 0 : n < last)) &&
+    (until === null || (first < 0 ? longer(row.id, until) < 0 : n > first)) && !(row.atMs < fromMs) && !(row.atMs >= toMs));
+  const size = Number(query.get("max_results") ?? usual);
+  const token = query.get("pagination_token");
+  const start = token === null ? 0 : Number(/^x(\d{1,6})$/.exec(new TextDecoder().decode(decodeBase64(token, "base64url")))?.[1] ?? rows.length);
+  const slice = rows.slice(start, start + size);
+  const link = (at: number) => encodeBase64("x" + String(at), "base64url");
+  return { ...(slice.length ? { data: slice.map(row => row.view) } : {}), meta: {
+    result_count: slice.length, ...(slice.length && !url.pathname.endsWith("/followers") ? { newest_id: slice[0].id, oldest_id: slice[slice.length - 1].id } : {}),
+    ...(start + size < rows.length ? { next_token: link(start + size) } : {}), ...(start > 0 ? { previous_token: link(Math.max(0, start - size)) } : {}),
+  } };
+}
+
+export function xPeople(market: Market) {
+  let run = 0;
+  let replies = new Map<string, Post>();
+  const directory = () => market.people().flatMap((person, index) => {
+    const username = person.handles.x;
+    const company = market.company(person.companyId);
+    if (!username || !company) return [];
+    const id = String(3_000_000_000 + index);
+    const posts = company.signals.filter(row => row.atMs <= market.now()).map((row, n) => ({
+      id: "187" + String(index * 100 + n).padStart(16, "0"), text: row.text, author_id: id, created_at: new Date(row.atMs).toISOString(),
+    })).toSorted((a, b) => a.created_at < b.created_at ? 1 : -1);
+    return [{ id, person, posts, view: { id, name: person.name, username, description: person.title + " at " + company.name, location: person.city, protected: false } }];
+  });
+  type Human = ReturnType<typeof directory>[number];
+
+  const chosen = (row: Row, url: URL, name: string, always: readonly string[]) => {
+    const fields = url.searchParams.get(name)?.split(",") ?? [];
+    return Object.fromEntries(Object.entries(row).filter(([key]) => always.includes(key) || fields.includes(key)));
+  };
+  const userView = (human: Human, url: URL) => chosen(human.view, url, "user.fields", ["id", "name", "username"]);
+  const tweetView = (row: Row, url: URL) => chosen({ ...row, edit_history_tweet_ids: [row.id] }, url, "tweet.fields", ["id", "text", "edit_history_tweet_ids"]);
+
+  function events(human: Human, owner: string, url: URL): Listed[] {
+    const conversation = [owner, human.id].join("-");
+    const mine = (channel: string, other: string) => channel === "x" && market.person(other, "x")?.id === human.person.id;
+    return [
+      ...market.sent(account).filter(row => row.kind === "message" && mine(row.channel, row.to)).map(row => ({ ...row, sender_id: owner })),
+      ...market.inbox(account).filter(row => ["reply", "stop"].includes(row.kind) && mine(row.channel, row.from) && !commented(row.threadId)).map(row => ({ ...row, sender_id: human.id })),
+    ].toSorted((a, b) => b.atMs - a.atMs).map(row => ({ id: eventId(row.id), atMs: row.atMs, view: chosen({
+      id: eventId(row.id), text: row.text, event_type: "MessageCreate", sender_id: row.sender_id,
+      dm_conversation_id: conversation, created_at: new Date(row.atMs).toISOString(),
+    }, url, "dm_event.fields", ["id", "text", "event_type"]) }));
+  }
+  const mentions = (humans: readonly Human[]) => market.inbox(account).filter(row => row.channel === "x" && ["reply", "stop"].includes(row.kind) && commented(row.threadId))
+    .toReversed().flatMap(row => {
+      const human = humans.find(item => item.view.username === row.from);
+      return human ? [{ human, atMs: row.atMs, threadId: row.threadId, id: eventId(row.id),
+        post: { id: eventId(row.id), text: "@" + account + " " + row.text, author_id: human.id, created_at: new Date(row.atMs).toISOString() } }] : [];
+    });
+  const writer = (id: string, humans: readonly Human[]) => {
+    const human = humans.find(row => row.posts.some(post => post.id === id));
+    return human ? { human, threadId: undefined } : mentions(humans).find(row => row.id === id);
+  };
+  const commented = (threadId: string) => market.sent(account).some(row => row.kind === "comment" && row.threadId === threadId);
+
+  function read(url: URL, owner: string, humans: readonly Human[]): Answer | undefined {
+    const [, , area, first, second, third] = url.pathname.split("/");
+    if (area === "users") {
+      if (first === "by" && second === "username") {
+        const human = humans.find(row => row.view.username === third.toLowerCase());
+        return human && ok(userView(human, url));
+      }
+      const human = humans.find(row => row.id === first);
+      if (human && !second) return ok(userView(human, url));
+      if (human && second === "tweets") {
+        const rows = human.posts.map(row => tweetView(row, url));
+        return { status: 200, body: { ...(rows.length ? { data: rows } : {}), meta: { result_count: rows.length } } };
+      }
+    }
+    if (area === "tweets" && first && !second) {
+      const post = replies.get(first) ?? humans.flatMap(row => row.posts).find(row => row.id === first) ?? mentions(humans).find(row => row.id === first)?.post;
+      return post && ok(tweetView(post, url));
+    }
+    if (area === "dm_conversations") {
+      const other = first === "with" ? second : first?.split("-").find(id => id !== owner);
+      const human = url.pathname.endsWith("/dm_events") ? humans.find(row => row.id === other) : undefined;
+      if (!human) return;
+      return { status: 200, body: paged(url, events(human, owner, url), 100) };
+    }
+  }
+
+  function write(url: URL, input: unknown, { owner, mint, posted }: Hooks, humans: readonly Human[]): Answer | undefined {
+    const [, , area, first, second, third] = url.pathname.split("/");
+    if (area === "users" && first === owner && second === "following") {
+      const body = followBody(input);
+      const human = body._tag === "Some" ? humans.find(row => row.id === body.value.target_user_id) : undefined;
+      if (!human) return;
+      return refusal(market.touch({ channel: "x", kind: "follow", account, to: human.view.username })) ?? ok({ following: true, pending_follow: false });
+    }
+    if (area === "users" && first === owner && second === "likes") {
+      const body = likeBody(input);
+      const human = body._tag === "Some" ? writer(body.value.tweet_id, humans)?.human : undefined;
+      if (!human) return;
+      return refusal(market.touch({ channel: "x", kind: "like", account, to: human.view.username })) ?? ok({ liked: true });
+    }
+    if (area === "tweets" && !first) {
+      const body = replyBody(input);
+      const found = body._tag === "Some" ? writer(body.value.reply.in_reply_to_tweet_id, humans) : undefined;
+      if (body._tag !== "Some" || !found) return;
+      const { text } = body.value;
+      const refused = refusal(market.touch({ channel: "x", kind: "comment", account, to: found.human.view.username, threadId: found.threadId, text }));
+      if (refused && refused !== "lost") return refused;
+      const id = mint();
+      posted(id);
+      replies.set(id, { id, text, author_id: owner, created_at: new Date(market.now()).toISOString() });
+      return refused ?? ok({ id, text, edit_history_tweet_ids: [id] }, 201);
+    }
+    if (area === "dm_conversations" && url.pathname.endsWith("/messages")) {
+      const other = first === "with" ? second : first?.split("-").find(id => id !== owner);
+      const human = third === "messages" || second === "messages" ? humans.find(row => row.id === other) : undefined;
+      if (!human) return;
+      const body = messageBody(input);
+      if (body._tag !== "Some") return invalid;
+      const receipt = market.touch({ channel: "x", kind: "message", account, to: human.view.username, text: body.value.text });
+      return refusal(receipt) ?? ok({ dm_conversation_id: [owner, human.id].join("-"), dm_event_id: receipt.accepted ? eventId(receipt.id) : "" }, 201);
+    }
+  }
+
+  function arrivals(url: URL, owner: string, humans: readonly Human[]): Listed[] {
+    const inbox = market.inbox(account).filter(row => row.channel === "x").toReversed();
+    switch (url.pathname) {
+      case "/2/users/" + owner + "/followers":
+        return inbox.filter(row => row.kind === "follow-back").flatMap(row => humans.filter(human => human.view.username === row.from)
+          .map(human => ({ id: human.id, atMs: row.atMs, view: userView(human, url) })));
+      case "/2/users/" + owner + "/mentions":
+        return mentions(humans).map(({ id, atMs, post }) => ({ id, atMs, view: tweetView(post, url) }));
+      case "/2/dm_events": return humans.flatMap(human => events(human, owner, url));
+      default: return [];
+    }
+  }
+
+  return {
+    serve(method: string, url: URL, input: unknown, hooks: Hooks): Answer | undefined {
+      if (run !== market.runs()) {
+        run = market.runs();
+        replies = new Map();
+      }
+      const humans = directory();
+      return method === "GET" ? read(url, hooks.owner, humans) : method === "POST" ? write(url, input, hooks, humans) : undefined;
+    },
+    join(url: URL, body: object, owner: string, every: (query: URL) => object): object {
+      const rows = arrivals(url, owner, directory());
+      if (!rows.length || "errors" in body) return body;
+      const followers = url.pathname.endsWith("/followers"), direct = url.pathname === "/2/dm_events";
+      const query = new URL(url);
+      for (const name of ["since_id", "until_id", "pagination_token"]) query.searchParams.delete(name);
+      query.searchParams.set("max_results", followers ? "1000" : "100");
+      const field = direct ? "dm_event.fields" : "tweet.fields";
+      const asked = url.searchParams.get(field)?.split(",") ?? [];
+      if (!followers) query.searchParams.set(field, [...new Set([...asked, "created_at"])].join(","));
+      const complete = every(query);
+      const known = ("data" in complete && Array.isArray(complete.data) ? complete.data as Record<string, unknown>[] : []).map(({ created_at, ...view }): Listed =>
+        ({ id: String(view.id), atMs: Date.parse(String(created_at)), view: asked.includes("created_at") ? { ...view, created_at } : view }));
+      const listed = followers ? [...rows, ...known.map(row => ({ ...row, atMs: 0 }))] : [...rows, ...known].toSorted((a, b) => b.atMs - a.atMs);
+      return { ...complete, data: undefined, ...paged(url, listed, direct || followers ? 100 : 10) };
+    },
+  };
+}

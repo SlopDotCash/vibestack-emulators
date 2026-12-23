@@ -1,4 +1,5 @@
 import { jsonResponse, numField, parseJsonBody, strField, type ServiceContext, type ServiceResult } from "../http-helpers.ts";
+import { hash32 } from "../primitives.ts";
 import { getLayer2State } from "../seeds/index.ts";
 import type { ApolloOrganizationRecord, ApolloPersonRecord } from "../state.ts";
 import type { ProjectedApolloPerson } from "../world/types.ts";
@@ -172,6 +173,46 @@ function toStringList(value: unknown): string[] {
   return [];
 }
 
+const TITLE_SHORT_FORMS: ReadonlyArray<readonly [phrase: string, short: string]> = [
+  ["chief executive officer", "ceo"],
+  ["chief financial officer", "cfo"],
+  ["chief operating officer", "coo"],
+  ["chief operations officer", "coo"],
+  ["chief technology officer", "cto"],
+  ["chief technical officer", "cto"],
+  ["chief marketing officer", "cmo"],
+  ["chief information officer", "cio"],
+  ["chief revenue officer", "cro"],
+  ["svp", "senior vp"],
+  ["evp", "executive vp"],
+  ["vice president", "vp"],
+  ["cofounder", "co founder"],
+];
+const FILLER_WORDS = new Set(["of", "the", "and", "for", "a", "an"]);
+
+function wordsOf(value: string): string[] {
+  let text = ` ${value.toLowerCase().replace(/[.'’]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+  for (const [phrase, short] of TITLE_SHORT_FORMS) text = text.replaceAll(` ${phrase} `, ` ${short} `);
+  return text.split(" ").filter((word) => word && !FILLER_WORDS.has(word));
+}
+
+function hasWords(text: string, query: string): boolean {
+  const known = new Set(wordsOf(text));
+  const wanted = wordsOf(query);
+  return wanted.length > 0 && wanted.every((word) => known.has(word));
+}
+
+const REPORTED_EMAIL_STATUSES = ["verified", "unverified", "extrapolated", "unavailable"] as const;
+type ReportedEmailStatus = (typeof REPORTED_EMAIL_STATUSES)[number];
+
+// spec/index.md, "Story: Rehearse a market"
+function reportedEmailStatus(ctx: ServiceContext, person: ApolloPersonRecord): ReportedEmailStatus {
+  const known = REPORTED_EMAIL_STATUSES.find((status) => status === person.email_status);
+  if (known) return known;
+  const draw = hash32("apollo-email-status", ctx.state.seed, person.id) % 100;
+  return draw < 50 ? "verified" : draw < 80 ? "unverified" : "extrapolated";
+}
+
 function obfuscateLastName(lastName: string): string {
   const trimmed = lastName.trim();
   if (!trimmed) return "";
@@ -212,6 +253,7 @@ function sanitizeApolloApiSearchPerson(person: ApolloPersonRecord): Record<strin
 }
 
 function sanitizeApolloPerson(
+  ctx: ServiceContext,
   person: ApolloPersonRecord,
   opts: { revealPhone?: boolean; revealPersonalEmails?: boolean } = {},
 ): Record<string, unknown> {
@@ -225,7 +267,7 @@ function sanitizeApolloPerson(
     title: person.title,
     headline: person.headline,
     email: person.email,
-    email_status: person.email_status,
+    email_status: reportedEmailStatus(ctx, person),
     linkedin_url: person.linkedin_url,
     city: person.city,
     state: person.state,
@@ -396,10 +438,10 @@ export async function handleApolloRequest(
 
     const matched = [...ctx.state.apollo.people.values()].filter((p) => {
       if (keywords) {
-        const hay = `${p.name} ${p.title} ${p.headline} ${p.organization.name} ${p.organization.industry} ${p.city}`.toLowerCase();
-        if (!hay.includes(keywords)) return false;
+        const hay = `${p.name} ${p.title} ${p.headline} ${p.organization.name} ${p.organization.industry} ${p.city}`;
+        if (!hasWords(hay, keywords)) return false;
       }
-      if (titles.length > 0 && !titles.some((t) => p.title.toLowerCase().includes(t))) {
+      if (titles.length > 0 && !titles.some((t) => hasWords(p.title, t))) {
         return false;
       }
       if (locations.length > 0) {
@@ -421,7 +463,7 @@ export async function handleApolloRequest(
     const offset = (page - 1) * perPage;
     const isApiSearch = subPath === "/mixed_people/api_search";
     const slice = matched.slice(offset, offset + perPage).map((p) =>
-      isApiSearch ? sanitizeApolloApiSearchPerson(p) : sanitizeApolloPerson(p),
+      isApiSearch ? sanitizeApolloApiSearchPerson(p) : sanitizeApolloPerson(ctx, p),
     );
 
     return {
@@ -583,7 +625,7 @@ export async function handleApolloRequest(
     return {
       service: "apollo",
       response: jsonResponse(
-        { person: found ? sanitizeApolloPerson(found, { revealPhone, revealPersonalEmails }) : null },
+        { person: found ? sanitizeApolloPerson(ctx, found, { revealPhone, revealPersonalEmails }) : null },
         200,
         updatedHeaders,
       ),
@@ -638,7 +680,7 @@ export async function handleApolloRequest(
         creditsConsumed += creditCost;
         enrichedCount += 1;
         enrichedIds.add(found.id);
-        matches.push(sanitizeApolloPerson(found, { revealPhone, revealPersonalEmails }));
+        matches.push(sanitizeApolloPerson(ctx, found, { revealPhone, revealPersonalEmails }));
       } else {
         matches.push(null);
       }
@@ -674,7 +716,21 @@ export async function handleApolloRequest(
     const page = Math.max(1, Math.floor(numField(body, "page", 1)));
     const perPage = Math.max(1, Math.min(100, Math.floor(numField(body, "per_page", 10))));
 
-    const matched = [...ctx.state.apollo.organizations.values()].filter((org) => {
+    const domains = toStringList(body.q_organization_domains ?? body.q_organization_domains_list);
+    const tags = toStringList(body.q_organization_keyword_tags);
+    const lookalikeIds = toStringList(body.lookalike_organization_ids);
+    const ranges = (Array.isArray(body.organization_num_employees_ranges) ? body.organization_num_employees_ranges : [])
+      .map((range) => String(range).split(",").map(Number));
+    const organizations = [...ctx.state.apollo.organizations.values()];
+    const models = organizations.filter((org) => lookalikeIds.includes(org.id.toLowerCase()));
+
+    const matched = organizations.filter((org) => {
+      if (domains.length > 0 && !domains.includes(org.primary_domain.toLowerCase())) return false;
+      if (tags.length > 0 && !tags.some((tag) => hasWords(`${org.name} ${org.industry}`, tag))) return false;
+      if (lookalikeIds.length > 0 && (models.includes(org) || !models.some((model) => model.industry === org.industry))) return false;
+      if (ranges.length > 0 && !ranges.some(([low = 0, high = Infinity]) => low <= org.estimated_num_employees && org.estimated_num_employees <= high)) {
+        return false;
+      }
       if (keywords && !`${org.name} ${org.primary_domain} ${org.industry}`.toLowerCase().includes(keywords)) {
         return false;
       }

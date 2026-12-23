@@ -1,4 +1,5 @@
 import { Syntax, stringLiteral } from "./graphql-language.host.ts";
+import { callSync } from "../text.host.ts";
 
 export { Syntax };
 
@@ -215,7 +216,7 @@ export effect function parse(source: string) {
 }
 
 export function parseDocument(source: string): Document {
-  return runSync(parse(source));
+  return callSync(runSync, parse(source));
 }
 
 export function evaluateValue(value: Value, variables: Readonly<Record<string, unknown>>): unknown {

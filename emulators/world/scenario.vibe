@@ -1,0 +1,358 @@
+// spec/index.md, "Story: Rehearse a market / The same seed gives the same outcome"
+import { Schema as S } from "effect";
+import { draw, mix } from "../../gen/index.ts";
+
+export const hourMs = 3_600_000;
+export const dayMs = 24 * hourMs;
+
+const text = S.NonEmptyString.check(S.isMaxLength(4000));
+const key = S.String.check(S.isPattern(/^[\w.:@-]{1,128}$/));
+const time = S.Int.check(S.isBetween({ minimum: 0, maximum: 4_102_444_800_000 }));
+const count = S.Int.check(S.isBetween({ minimum: 0, maximum: 1_000_000_000 }));
+const domain = S.String.check(S.isPattern(/^(?:[a-z0-9-]+\.)+(?:example|test|invalid)$/));
+const address = S.String.check(S.isMaxLength(254), S.isPattern(/^[a-z0-9._%+'-]+@(?:[a-z0-9-]+\.)+(?:example|test|invalid)$/));
+const handle = S.optionalKey(S.String.check(S.isPattern(/^[a-z0-9._-]{1,64}$/)));
+
+export const channels = ["email", "linkedin", "x", "instagram", "tiktok", "facebook", "call", "meeting"] as const;
+export const scenarioKinds = ["enterprise", "marketplace", "fundraising", "jobs"] as const;
+export const personas = ["eager", "busy", "sceptic", "referrer", "stopper", "silent", "away", "spam-reporter"] as const;
+export const faultKinds = ["bounce-storm", "throttle", "lost-receipt", "session-expired", "slow-delivery", "provider-down"] as const;
+
+const signal = S.Struct({
+  kind: key, atMs: time, text,
+  url: S.String.check(S.isPattern(/^https:\/\/(?:[a-z0-9-]+\.)+(?:example|test|invalid)(?:\/[\w./-]*)?$/)),
+});
+const company = S.Struct({
+  id: key, name: text, domain, industry: text, employees: count, value: count, segment: text, stage: text,
+  city: text, state: text, country: text, founded: count,
+  emailPattern: S.Literals(["first", "first.last", "flast"]), catchAll: S.Boolean, mx: S.NullOr(domain), signals: S.Array(signal),
+});
+const person = S.Struct({
+  id: key, companyId: key, name: text, title: text, seniority: text, city: text,
+  role: S.Literals(["champion", "buyer", "user", "blocker", "assistant"]), reportsTo: S.NullOr(key),
+  email: address, emailState: S.Literals(["valid", "invalid", "catch-all", "full"]),
+  reportedEmailState: S.NullOr(S.Literals(["verified", "unverified", "extrapolated", "unavailable"])),
+  phone: S.NullOr(S.String.check(S.isPattern(/^\+1\d{3}55501\d{2}$/))),
+  handles: S.Struct({ linkedin: handle, x: handle, instagram: handle, tiktok: handle, facebook: handle }),
+  timeZone: text, persona: S.Literals(personas),
+});
+const message = S.Struct({
+  id: key, account: text, channel: S.Literals(channels), threadId: key, messageId: text,
+  inReplyTo: S.NullOr(text), references: S.Array(text), from: text, to: text, subject: S.String, text: S.String, atMs: time,
+  kind: S.Literals(["reply", "bounce", "delay", "auto-reply", "stop", "accept", "follow-back", "booking"]),
+});
+export const faultSchema = S.Struct({
+  kind: S.Literals(faultKinds), fromMs: time, toMs: time,
+  rate: S.optionalKey(S.Finite.check(S.isBetween({ minimum: 0, maximum: 1 }))), channel: S.optionalKey(S.Literals(channels)),
+});
+export const scenarioSchema = S.Struct({
+  seed: S.Int.check(S.isBetween({ minimum: 0, maximum: 2_147_483_646 })), startMs: time, kind: S.Literals(scenarioKinds),
+  companies: S.Array(company).check(S.isMaxLength(400)), people: S.Array(person).check(S.isMaxLength(2000)),
+  history: S.Array(message).check(S.isMaxLength(2000)), faults: S.Array(faultSchema).check(S.isMaxLength(100)),
+});
+
+export type Channel = typeof channels[number];
+export type ScenarioKind = typeof scenarioKinds[number];
+export type Persona = typeof personas[number];
+export type FaultKind = typeof faultKinds[number];
+export type Company = typeof company.Type;
+export type Person = typeof person.Type;
+export type InboxMessage = typeof message.Type;
+export type Fault = typeof faultSchema.Type;
+export type Scenario = typeof scenarioSchema.Type;
+export error InvalidScenario { why: string }
+
+export const uuidPattern = "[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}";
+const wholeUuid = new RegExp("^" + uuidPattern + "$");
+export const isUuid = (id: string) => wholeUuid.test(id);
+
+export function isLoopback(address: string) {
+  const url = URL.parse(address);
+  return url?.protocol === "http:" && ["127.0.0.1", "localhost"].includes(url.hostname) && !url.username && !url.password;
+}
+
+export function knownZone(timeZone: string) {
+  try {
+    return new Intl.DateTimeFormat("en-US", { timeZone }).resolvedOptions().timeZone !== "";
+  } catch {
+    return false;
+  }
+}
+
+function problem(scenario: Scenario) {
+  const { companies, people, history, startMs, faults } = scenario;
+  const byId = new Map(people.map(row => [row.id, row] as const));
+  const firms = new Set(companies.map(row => row.id));
+  const handles = people.flatMap(row => Object.entries(row.handles).map(([channel, name]) => channel + ":" + name));
+  const phones = people.flatMap(row => row.phone ?? []);
+  if ([companies.map(row => row.id), companies.map(row => row.domain), people.map(row => row.id), people.map(row => row.email),
+    history.map(row => row.id), handles, phones].some(values => new Set(values).size !== values.length)) return "Repeated id, domain, address, handle or phone";
+  if (people.some(row => !firms.has(row.companyId))) return "A person names an unknown company";
+  if (people.some(row => row.reportsTo !== null && byId.get(row.reportsTo)?.companyId !== row.companyId)) return "A person reports outside their company";
+  if (![...new Set(people.map(row => row.timeZone))].every(knownZone)) return "Unknown time zone";
+  if (history.some(row => row.atMs > startMs)) return "A past message is dated after the start";
+  if (faults.some(row => row.toMs <= row.fromMs)) return "A fault ends before it begins";
+  return "";
+}
+
+export effect function parseScenario(input: unknown): Scenario!InvalidScenario {
+  const scenario = S.decodeUnknownEffect(scenarioSchema, { onExcessProperty: "error" })(input)
+    catch effect (cause) => { throw new InvalidScenario({ why: String(cause).slice(0, 400) }); };
+  const why = problem(scenario);
+  if (why) throw new InvalidScenario({ why });
+  return scenario;
+}
+
+export function markOf(seed: number, ...parts: readonly (string | number)[]) {
+  let mark = seed;
+  for (const part of parts) {
+    const word = String(part);
+    for (let i = 0; i < word.length; i++) mark = mix(mark, word.charCodeAt(i));
+    mark = mix(mark, 31);
+  }
+  return mix(mark, 7);
+}
+
+export const hexOf = (mark: number) => mark.toString(16).padStart(8, "0");
+
+export function pick<T>(mark: number, rows: readonly [T, ...T[]]): T {
+  return rows[Math.floor(draw(mark) * rows.length / 1000)] ?? rows[0];
+}
+
+type Weights<T> = readonly (readonly [T, number])[];
+function weigh<T>(mark: number, rows: Weights<T>, otherwise: T): T {
+  let left = draw(mark);
+  for (const [value, weight] of rows) {
+    if (left < weight) return value;
+    left -= weight;
+  }
+  return otherwise;
+}
+
+type Place = readonly [city: string, state: string, country: string, timeZone: string];
+type Places = readonly [Place, ...Place[]];
+const atHome: Places = [
+  ["New York", "New York", "United States", "America/New_York"], ["Chicago", "Illinois", "United States", "America/Chicago"],
+  ["Denver", "Colorado", "United States", "America/Denver"], ["Seattle", "Washington", "United States", "America/Los_Angeles"],
+  ["Austin", "Texas", "United States", "America/Chicago"], ["San Francisco", "California", "United States", "America/Los_Angeles"],
+];
+const abroad: Places = [
+  ["Toronto", "Ontario", "Canada", "America/Toronto"], ["Vancouver", "British Columbia", "Canada", "America/Vancouver"],
+  ["London", "England", "United Kingdom", "Europe/London"], ["Dublin", "Leinster", "Ireland", "Europe/Dublin"],
+  ["Berlin", "Berlin", "Germany", "Europe/Berlin"], ["Sydney", "New South Wales", "Australia", "Australia/Sydney"],
+];
+
+export const placeOf = (city: string, timeZone: string) => [...atHome, ...abroad].find(row => row[0] === city && row[3] === timeZone);
+
+const coined = [
+  "Tamsel", "Orvane", "Brindle", "Quillmere", "Halvorne", "Pemberlow", "Cindrel", "Wexlane", "Marrowby", "Fennick",
+  "Ostrel", "Dunmarra", "Kestrow", "Lorimund", "Vantrel", "Sorrelby", "Thistlow", "Garrowen", "Ivelstone", "Nethercombe",
+  "Bracknor", "Calderfen", "Elmsworthy", "Fairhollin", "Gloamwell", "Hexbury", "Jorvane", "Larkmoor", "Millrace", "Oakhurn",
+  "Pinderly", "Rookvale", "Silverfen", "Tolbeck", "Umberlee", "Wrenlow", "Yarrowby", "Zennmoor", "Aldermere", "Birchcombe",
+] as const;
+const firstNames = [
+  "Ada", "Bram", "Celia", "Dario", "Edda", "Farid", "Greta", "Hugo", "Imani", "Jonas", "Keiko", "Luca", "Mina", "Nadia", "Otis", "Priya",
+  "Quinn", "Rosa", "Stellan", "Tariq", "Uma", "Viktor", "Willa", "Ximena", "Yusuf", "Zora", "Anselm", "Beatrix", "Cormac", "Delphine",
+] as const;
+const lastNames = [
+  "Abernell", "Briskow", "Callendar", "Dunleavy", "Estermann", "Fairweathe", "Gallowen", "Hartigan", "Ibarrow", "Jessamine", "Kowalke",
+  "Lindqvar", "Marrable", "Norwick", "Okoredi", "Penhallow", "Quarrington", "Rasmunde", "Sorrentine", "Thornquill", "Umberto", "Vasquin",
+  "Wetherley", "Yamadori", "Zielke", "Ashgrove", "Bellwether", "Castellane", "Drummore", "Everhart",
+] as const;
+
+type Job = readonly [title: string, seniority: string];
+type Jobs = readonly [Job, ...Job[]];
+type Trade = {
+  suffixes: readonly [string, ...string[]]; industries: readonly [string, ...string[]];
+  jobs: Record<Person["role"], Jobs>; signals: readonly [readonly [string, string], ...(readonly [string, string])[]];
+};
+const trades: Record<ScenarioKind, Trade> = {
+  enterprise: {
+    suffixes: ["Logistics", "Fabrication", "Energy", "Health", "Foods", "Construction", "Freight", "Utilities"],
+    industries: ["logistics & supply chain", "industrial manufacturing", "renewable energy", "hospital operations", "food production", "construction"],
+    jobs: {
+      buyer: [["VP Operations", "vp"], ["Chief Information Officer", "c_suite"], ["Operations Director", "director"]],
+      champion: [["Fleet Manager", "manager"], ["Field Systems Lead", "senior"], ["Operations Manager", "manager"]],
+      user: [["Site Coordinator", "entry"], ["Dispatcher", "entry"], ["Support Analyst", "entry"]],
+      blocker: [["Procurement Manager", "manager"], ["Security Officer", "senior"]],
+      assistant: [["Executive Assistant", "entry"], ["Office Manager", "manager"]],
+    },
+    signals: [["expansion", "opened a second depot"], ["hiring", "is hiring twelve field technicians"], ["incident", "reported a week of radio outages"]],
+  },
+  marketplace: {
+    suffixes: ["Kitchen", "Studio", "Market", "Workshop", "Hall", "Garden"],
+    industries: ["restaurants", "event venues", "independent retail", "hospitality", "fitness studios"],
+    jobs: {
+      buyer: [["Owner", "owner"], ["General Manager", "manager"]], champion: [["Events Manager", "manager"], ["Shift Lead", "senior"]],
+      user: [["Host", "entry"], ["Floor Coordinator", "entry"]], blocker: [["Bookkeeper", "entry"], ["Landlord Liaison", "senior"]],
+      assistant: [["Front Desk Assistant", "entry"], ["Office Manager", "manager"]],
+    },
+    signals: [["launch", "added a weekend programme"], ["hiring", "is hiring weekend hosts"], ["expansion", "opened a second room"]],
+  },
+  fundraising: {
+    suffixes: ["Capital", "Ventures", "Partners", "Seed Fund"], industries: ["venture capital", "family office", "growth equity"],
+    jobs: {
+      buyer: [["General Partner", "partner"], ["Managing Partner", "partner"]], champion: [["Principal", "director"], ["Investor", "senior"]],
+      user: [["Investment Analyst", "entry"], ["Venture Scout", "entry"]], blocker: [["Fund Counsel", "senior"], ["Finance Partner", "partner"]],
+      assistant: [["Executive Assistant", "entry"], ["Platform Coordinator", "entry"]],
+    },
+    signals: [["funding", "closed a new seed fund"], ["thesis", "published a thesis on field tools"], ["investment", "led a first round in field services"]],
+  },
+  jobs: {
+    suffixes: ["Labs", "Works", "Systems", "Robotics", "Collective"], industries: ["robotics", "medical devices", "clean energy", "games", "education"],
+    jobs: {
+      buyer: [["Head of Engineering", "head"], ["Hiring Manager", "manager"]], champion: [["Technical Recruiter", "senior"], ["Talent Partner", "senior"]],
+      user: [["Staff Engineer", "senior"], ["Product Designer", "senior"]], blocker: [["People Operations Lead", "manager"], ["Compensation Analyst", "entry"]],
+      assistant: [["Recruiting Coordinator", "entry"], ["Executive Assistant", "entry"]],
+    },
+    signals: [["hiring", "opened four engineering roles"], ["launch", "shipped a second product"], ["funding", "announced a new round"]],
+  },
+};
+
+const personaWeights: Weights<Persona> = [
+  ["eager", 150], ["busy", 210], ["sceptic", 170], ["referrer", 120], ["stopper", 80], ["silent", 140], ["away", 80], ["spam-reporter", 50],
+];
+const stateWeights: Weights<Person["emailState"]> = [["valid", 860], ["invalid", 90], ["full", 50]];
+const sizes = ["bootstrapped", "seed", "series-a", "series-b", "private", "public"] as const;
+const startMs = Date.UTC(2026, 0, 5, 14);
+
+function reported(mark: number, state: Person["emailState"]): Person["reportedEmailState"] {
+  if (state === "catch-all") return weigh(mark, [["extrapolated", 500], ["unverified", 300]], "verified");
+  if (state === "invalid") return weigh(mark, [["verified", 350], ["unverified", 350], ["unavailable", 150]], null);
+  return weigh(mark, [["verified", 860], ["unverified", 70], ["extrapolated", 40]], null);
+}
+
+function local(pattern: Company["emailPattern"], first: string, last: string) {
+  switch (pattern) {
+    case "first": return first;
+    case "first.last": return first + "." + last;
+    case "flast": return first.slice(0, 1) + last;
+  }
+}
+
+type Request = { seed: number; companies?: number; kind?: ScenarioKind };
+function invent({ seed, companies: size = 24, kind = "enterprise" }: Request, places: Places): Scenario {
+  const mark = (...parts: readonly (string | number)[]) => markOf(seed, kind, ...parts);
+  const id = (...parts: readonly (string | number)[]) => hexOf(mark("a", ...parts)) + hexOf(mark("b", ...parts)) + hexOf(mark("c", ...parts));
+  const trade = trades[kind];
+  const companies: Company[] = [];
+  const people: Person[] = [];
+  const names = new Set<string>();
+  const unused = (make: (attempt: number) => string) => {
+    let attempt = 0;
+    while (names.has(make(attempt)) && attempt < 100) attempt++;
+    const name = make(attempt);
+    names.add(name);
+    return name;
+  };
+  for (let c = 0; c < Math.min(Math.max(1, Math.floor(size)), 120); c++) {
+    const name = unused(n => pick(mark("firm", c, n), coined) + " " + pick(mark("suffix", c, n), trade.suffixes));
+    const host = name.toLowerCase().replaceAll(" ", "") + ".example";
+    const [city, state, country, timeZone] = pick(mark("place", c), places);
+    const employees = 60 + draw(mark("size", c)) * (1 + draw(mark("scale", c)) % 9);
+    const catchAll = draw(mark("catch-all", c)) < 120;
+    const emailPattern = pick(mark("pattern", c), ["first", "first.last", "flast"] as const);
+    const companyId = id("company", c);
+    companies.push({
+      id: companyId, name, domain: host, industry: pick(mark("industry", c), trade.industries), employees, value: employees * 120,
+      segment: employees < 500 ? "small" : employees < 2000 ? "mid" : "large", stage: pick(mark("stage", c), sizes),
+      city, state, country, founded: 1985 + draw(mark("founded", c)) % 38, emailPattern, catchAll, mx: "mx." + host,
+      signals: Array.from({ length: 1 + draw(mark("signals", c)) % 3 }, (_, n) => {
+        const [signalKind, happened] = trade.signals[n] ?? trade.signals[0];
+        return { kind: signalKind, atMs: startMs - (1 + draw(mark("signal", c, n)) % 60) * dayMs, text: name + " " + happened + ".",
+          url: "https://" + host + "/news/" + signalKind };
+      }),
+    });
+    const roles: Person["role"][] = ["buyer", "champion", ...weigh<Person["role"][]>(mark("team", c),
+      [[["user"], 350], [["blocker"], 200], [["assistant"], 150], [["user", "blocker"], 200]], [])];
+    roles.forEach((role, p) => {
+      const who = unused(n => pick(mark("first", c, p, n), firstNames) + " " + pick(mark("last", c, p, n), lastNames));
+      const [first, last] = who.toLowerCase().split(" ");
+      const [title, seniority] = pick(mark("title", c, p), trade.jobs[role]);
+      const away = pick(mark("remote", c, p), places);
+      const [homeCity, , , homeZone] = draw(mark("remote?", c, p)) < 250 ? away : [city, state, country, timeZone];
+      const emailState = catchAll ? "catch-all" : weigh(mark("mailbox", c, p), stateWeights, "valid");
+      const slug = first + "-" + last + "-" + hexOf(mark("slug", c, p)).slice(0, 4);
+      people.push({
+        id: id("person", c, p), companyId, name: who, title, seniority, city: homeCity, role,
+        reportsTo: p === 0 ? null : id("person", c, 0), email: unusedAddress(people, local(emailPattern, first, last), host),
+        emailState, reportedEmailState: reported(mark("reported", c, p), emailState),
+        phone: "+1" + (201 + Math.floor(people.length / 100)) + "55501" + String(people.length % 100).padStart(2, "0"),
+        handles: {
+          ...(draw(mark("linkedin", c, p)) < 900 ? { linkedin: slug } : {}), ...(draw(mark("x", c, p)) < 450 ? { x: slug.replaceAll("-", "_") } : {}),
+          ...(draw(mark("instagram", c, p)) < 250 ? { instagram: slug.replaceAll("-", ".") } : {}),
+          ...(draw(mark("tiktok", c, p)) < 120 ? { tiktok: slug.replaceAll("-", ".") } : {}),
+          ...(draw(mark("facebook", c, p)) < 200 ? { facebook: slug.replaceAll("-", ".") } : {}),
+        },
+        timeZone: homeZone, persona: weigh(mark("persona", c, p), personaWeights, "silent"),
+      });
+    });
+  }
+  const stale = Math.floor(draw(mark("stale")) * people.length / 1000);
+  return {
+    seed, startMs, kind, companies, history: [], faults: [],
+    people: people.map((row, n) => n === stale ? { ...row, emailState: "invalid", reportedEmailState: "verified" } : row),
+  };
+}
+
+function unusedAddress(people: readonly Person[], name: string, host: string) {
+  const taken = new Set(people.map(row => row.email));
+  let n = 1;
+  while (taken.has(name + (n > 1 ? String(n) : "") + "@" + host)) n++;
+  return name + (n > 1 ? String(n) : "") + "@" + host;
+}
+
+export function generateScenario(request: Request): Scenario {
+  const both: Places = [...atHome, ...abroad];
+  return invent({ ...request, seed: Math.abs(Math.floor(request.seed)) % 2_147_483_647 || 0 }, both);
+}
+
+const [sanFrancisco, boston] = [
+  { city: "San Francisco", state: "California", country: "United States" }, { city: "Boston", state: "Massachusetts", country: "United States" },
+];
+const fixtureCompanies: Company[] = [
+  {
+    id: "5f0000000000000000000001", name: "Orbit Tools", domain: "orbit.example", ...sanFrancisco, industry: "computer software", employees: 42,
+    founded: 2019, value: 24_000, segment: "small", stage: "seed", emailPattern: "first", catchAll: false, mx: "mx.orbit.example",
+    signals: [{ kind: "launch", atMs: startMs - 9 * dayMs, text: "Orbit Tools announced a studio workshop.", url: "https://orbit.example/news/launch" }],
+  },
+  {
+    id: "5f0000000000000000000002", name: "Pine Labs", domain: "pine.example", ...boston, industry: "marketing & advertising", employees: 18,
+    founded: 2016, value: 9_000, segment: "small", stage: "bootstrapped", emailPattern: "first", catchAll: false, mx: "mx.pine.example",
+    signals: [{ kind: "hiring", atMs: startMs - 20 * dayMs, text: "Pine Labs is hiring a workshop producer.", url: "https://pine.example/news/hiring" }],
+  },
+];
+const fixturePeople: Person[] = [
+  {
+    id: "000000000000000000000001", companyId: "5f0000000000000000000001", name: "Avery Rowan", title: "Founder", seniority: "founder",
+    city: "San Francisco", role: "buyer", reportsTo: null, email: "avery@orbit.example", emailState: "valid", reportedEmailState: "verified",
+    phone: "+12995550101", handles: { linkedin: "fixture-avery" }, timeZone: "America/Los_Angeles", persona: "eager",
+  },
+  {
+    id: "000000000000000000000002", companyId: "5f0000000000000000000001", name: "Sam Reed", title: "Head of Sales", seniority: "head",
+    city: "New York", role: "champion", reportsTo: "000000000000000000000001", email: "sam@orbit.example", emailState: "valid", reportedEmailState: null,
+    phone: "+12995550102", handles: { linkedin: "fixture-sam" }, timeZone: "America/New_York", persona: "referrer",
+  },
+  {
+    id: "000000000000000000000003", companyId: "5f0000000000000000000002", name: "Devin Vale", title: "Marketing Director", seniority: "director",
+    city: "New York", role: "buyer", reportsTo: null, email: "devin@pine.example", emailState: "valid", reportedEmailState: "unverified",
+    phone: "+12995550103", handles: { linkedin: "fixture-devin" }, timeZone: "America/New_York", persona: "stopper",
+  },
+];
+function fixtureMessage(day: number, from: string, text: string, kind: InboxMessage["kind"]): InboxMessage {
+  return {
+    id: "30000000-0000-4000-8000-00000000000" + day, account: "studio@field-notes.example", channel: "email",
+    threadId: "40000000-0000-4000-8000-00000000000" + day, messageId: "<reply-" + day + "@field-notes.example>", inReplyTo: null, references: [],
+    from, to: "studio@field-notes.example", subject: "Re: Studio workshop", text, atMs: Date.UTC(2026, 0, day, 12), kind,
+  };
+}
+
+// spec/index.md, "Story: Rehearse a market"
+const invented = invent({ seed: 1, companies: 22 }, abroad);
+export const defaultScenario: Scenario = {
+  ...invented, companies: [...fixtureCompanies, ...invented.companies], people: [...fixturePeople, ...invented.people],
+  history: [
+    fixtureMessage(1, "devin@pine.example", "Please unsubscribe me.", "stop"),
+    fixtureMessage(2, "avery@orbit.example", "Yes, I am interested. Can we schedule a demo?", "reply"),
+  ],
+};

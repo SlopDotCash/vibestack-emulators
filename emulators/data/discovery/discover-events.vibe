@@ -1,6 +1,7 @@
 import { type Fixtures, type SeedEvent, nowMs, seed, seedCity } from "./fixtures.vibe"
 import { escapeXml, jsonResponse, respond } from "./http.vibe"
 import { cityDisplayName } from "./events.vibe"
+import { jsonText } from "../../text.host.ts"
 
 function eventToJsonLd(ev:SeedEvent) {
   return {
@@ -27,7 +28,7 @@ function eventToJsonLd(ev:SeedEvent) {
 
 const html = (title: string, body: string, schema: unknown, status = 200) => respond(
   `<!doctype html><html lang="en"><meta charset="utf-8"><title>${escapeXml(title)}</title><main><h1>${escapeXml(title)}</h1>${body}</main>` +
-  (schema ? `<script type="application/ld+json">${JSON.stringify(schema).replaceAll("<","\\u003c")}</script>` : "") + "</html>",
+  (schema ? `<script type="application/ld+json">${jsonText(schema).replaceAll("<","\\u003c")}</script>` : "") + "</html>",
   {status,headers:{"content-type":"text/html; charset=utf-8"}})
 
 const eventPage = (event: SeedEvent) => html(event.title,

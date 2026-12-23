@@ -1,6 +1,7 @@
 import { seed, nowMs } from "./fixtures.vibe"
 import { jsonResponse, escapeXml, respond } from "./http.vibe"
 import { inferDiscoveryCity, parsePaginationWindow, DISCOVERY_CITIES, DISCOVERY_CITY_BY_CODE } from "./cities.vibe"
+import { uriText } from "../../text.host.ts"
 
 const RESEARCHER_FIRST_NAMES = ["Maya", "Jordan", "Elena", "David", "Priya", "Marcus", "Hannah", "Omar", "Clara", "Kenji"] as const;
 const RESEARCHER_LAST_NAMES = ["Patel", "Kim", "Vance", "Okafor", "Chen", "Reyes", "Kowalski", "Sato", "Lindholm", "Alvarez"] as const;
@@ -178,7 +179,7 @@ export function feeds(url:URL):Response | null {
     const entries = slice
       .map(
         (v) =>
-          `<entry><yt:videoId>${escapeXml(v.videoId)}</yt:videoId><yt:channelId>${escapeXml(channelId)}</yt:channelId><title>${escapeXml(v.title)}</title><author><name>${escapeXml(channelLabel)}</name></author><published>${v.publishedIso}</published><updated>${v.publishedIso}</updated><link rel="alternate" href="${origin}/discovery/youtube-rss#${encodeURIComponent(v.videoId)}"/><media:group><media:description>${escapeXml(v.description)}</media:description><media:community><media:statistics views="${v.views}"/></media:community></media:group></entry>`,
+          `<entry><yt:videoId>${escapeXml(v.videoId)}</yt:videoId><yt:channelId>${escapeXml(channelId)}</yt:channelId><title>${escapeXml(v.title)}</title><author><name>${escapeXml(channelLabel)}</name></author><published>${v.publishedIso}</published><updated>${v.publishedIso}</updated><link rel="alternate" href="${origin}/discovery/youtube-rss#${uriText(v.videoId)}"/><media:group><media:description>${escapeXml(v.description)}</media:description><media:community><media:statistics views="${v.views}"/></media:community></media:group></entry>`,
       )
       .join("");
     const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/"><title>${escapeXml(channelLabel)}</title><yt:channelId>${escapeXml(channelId)}</yt:channelId>${entries}</feed>`;
@@ -347,7 +348,7 @@ export function feeds(url:URL):Response | null {
               get_rows: "authors",
               filter_rows: [{ column_id: "text.search", value: effectiveSearch, operator: "has" }],
             },
-            url: `/discovery/openalex?filter=text.search%3A${encodeURIComponent(effectiveSearch)}&per_page=${paging.limit}`,
+            url: `/discovery/openalex?filter=text.search%3A${uriText(effectiveSearch)}&per_page=${paging.limit}`,
             order: "best matches first",
             order_default: true,
           },

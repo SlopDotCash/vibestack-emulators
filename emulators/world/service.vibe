@@ -1,0 +1,96 @@
+// spec/index.md, "Story: Rehearse a market"
+// spec/index.md, "Story: Enter a simulation / Only this machine reaches a site, by a loopback name or a hostname the catalog lists"
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Schema as S } from "effect";
+import { parseRequest, sendJson } from "vibestack/emulate";
+import { listenFixture } from "../data/fixture-server.vibe";
+import { createMarket, outcomes, type Market } from "./market.vibe";
+import { dayMs, defaultScenario, faultSchema, generateScenario, parseScenario, scenarioKinds } from "./scenario.vibe";
+import { visit } from "./service.host.ts";
+
+const whole = (minimum: number, maximum: number) => S.Int.check(S.isBetween({ minimum, maximum }));
+const resetBody = S.Struct({
+  seed: S.optionalKey(whole(0, 2_147_483_646)), kind: S.optionalKey(S.Literals(scenarioKinds)), companies: S.optionalKey(whole(1, 120)),
+  scenario: S.optionalKey(S.Unknown),
+});
+const clockBody = S.Struct({ advance_ms: whole(0, 400 * dayMs) });
+const { kind, fromMs, toMs, rate, channel } = faultSchema.fields;
+const faultBody = S.Struct({ kind, fromMs: S.optionalKey(fromMs), toMs: S.optionalKey(toMs), rate, channel });
+const outcomeBody = S.Struct({ to: S.NonEmptyString.check(S.isMaxLength(512)), outcome: S.Literals(outcomes), channel });
+export error BadRequest { why: string }
+type ControlRequest = { readonly method: string; readonly pathname: string; readonly query: Record<string, string | undefined>; readonly body?: unknown };
+const read = effect <T>(schema: S.Decoder<T>, input: unknown) =>
+  S.decodeUnknownEffect(schema, { onExcessProperty: "error" })(input) catch effect (cause) => { throw new BadRequest({ why: String(cause).slice(0, 400) }); };
+
+export effect function controlMarket(market: Market, { method, pathname, body }: ControlRequest) {
+  const input = body ?? {};
+  switch (method + " " + pathname) {
+    case "GET /__control/clock": return { now_ms: market.now() };
+    case "GET /__control/violations": return { violations: market.violations() };
+    case "POST /__control/faults": {
+      const { kind, ...options } = try read(faultBody, input);
+      if ((options.toMs ?? Infinity) <= (options.fromMs ?? market.now())) throw new BadRequest({ why: "A fault ends before it begins" });
+      return { fault: market.fault(kind, options) };
+    }
+    case "POST /__control/outcomes": {
+      const { to, outcome, channel } = try read(outcomeBody, input);
+      market.force(to, outcome, channel);
+      return { to, outcome, channel: channel ?? null };
+    }
+    case "POST /__control/reset": {
+      const { scenario, ...request } = try read(resetBody, input);
+      if (scenario !== undefined && Object.keys(request).length) throw new BadRequest({ why: "Send a scenario or a seed, kind and size" });
+      const { seed, kind } = market.truth();
+      market.reset(scenario !== undefined ? parseScenario(scenario) catch effect ({ why }) => { throw new BadRequest({ why }); } :
+        Object.keys(request).length ? generateScenario({ seed, kind, ...request }) : undefined);
+      return { ok: true, seed: market.truth().seed, kind: market.truth().kind, now_ms: market.now(), companies: market.companies().length, people: market.people().length };
+    }
+    case "POST /__control/clock": {
+      const { advance_ms } = try read(clockBody, input);
+      const { nowMs, events, fetches } = market.advance(advance_ms);
+      const visited = [];
+      for (const row of fetches) visited.push({ ...row, status: tryPromise(() => visit(row.url, row.userAgent, row.body)) catch () => 0 });
+      return { now_ms: nowMs, events, fetches: visited };
+    }
+    default: return undefined;
+  }
+}
+
+effect function controlWorld(market: Market, request: ControlRequest) {
+  const { method, pathname, query: { account } } = request;
+  switch (method + " " + pathname) {
+    case "GET /health": return { service: "world" };
+    case "GET /__control/timeline": return { timeline: market.timeline() };
+    case "GET /__control/truth": return market.truth();
+    case "GET /__control/inbox":
+      if (!account) throw new BadRequest({ why: "Name one account" });
+      return { messages: market.inbox(account), sent: market.sent(account) };
+    default: return try controlMarket(market, request);
+  }
+}
+
+const answer = (data: object | undefined) => data ? { status: 200, data } : { status: 404, data: { error: "Unknown control route" } };
+
+effect function respond(market: Market, req: IncomingMessage) {
+  if (req.headers.origin !== undefined || req.headers.cookie !== undefined) {
+    req.resume();
+    return { status: 403, data: { error: "Local tools only" } };
+  }
+  const request = try tryPromise({
+    try: () => parseRequest(req, { maxBodyBytes: 16 * 1024 * 1024 }), catch: () => new BadRequest({ why: "Expected a bounded JSON body" }),
+  });
+  return answer(try controlWorld(market, request));
+}
+
+const control = effect (market: Market, request: ControlRequest) => answer(try controlMarket(market, request));
+const refused = ({ why }: BadRequest) => ({ status: 400, data: { error: why } });
+export const answerControl = (market: Market, request: ControlRequest): Promise<{ status: number; data: object }> =>
+  runPromise(effect { return control(market, request) catch (error) => refused(error); });
+
+export async function startWorldService(market: Market = createMarket(defaultScenario), port = 0): Promise<{ origin: string; market: Market; close: () => Promise<void> }> {
+  const server = await listenFixture((req: IncomingMessage, res: ServerResponse) => {
+    void runPromise(effect { return respond(market, req) catch (error) => refused(error); })
+      .then(({ status, data }) => sendJson(res, status, data, { "cache-control": "no-store" }));
+  }, port);
+  return { origin: server.origin, market, close: () => server.close() };
+}

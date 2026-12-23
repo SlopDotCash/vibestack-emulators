@@ -56,8 +56,8 @@ try {
   const files = new Set([
     ...journeys,
     "qa/close-browser.ts","qa/device.mjs","qa/android.mjs","qa/frame.mjs","qa/embedded.mjs","qa/request-log.mjs","qa/examples.mjs","qa/decisions.mjs","qa/slack.mjs",
-    ...entries.flatMap(entry => entry.files),...generated,"LICENSE","emulators/catalog.mjs",
-    "qa/browser-report.mjs","qa/touch.mjs","qa/touch-report.mjs","research/touch.json","qa/report-ui.mjs","qa/fidelity-report.mjs","qa/profile-dom.mjs","research/x-profile-dom.json","qa/evidence.mjs","qa/entry-controls.mjs","qa/fidelity.mjs","qa/gallery.mjs","qa/consumer.mjs","qa/consumer-browser.mjs","qa/agent.mjs","qa/practice.mjs","qa/practice-actions.mjs","qa/practice-walkthrough.mjs","qa/platform.mjs","qa/portable.mjs","qa/data.mjs","qa/discovery.mjs",...(full ? ["qa/gtm.mjs","qa/gtm-kit.json","qa/gtm-social.mjs","qa/gtm-traffic.mjs"] : [])
+    ...closure(root,["emulators/providers.vibe",...(full ? JSON.parse(readFileSync(join(root,"qa/gtm-kit.json"),"utf8")).files.filter(path => path.startsWith("emulators/gtm/")) : [])]),...entries.flatMap(entry => entry.files),...generated,"LICENSE","emulators/catalog.mjs",
+    "qa/browser-report.mjs","qa/touch.mjs","qa/touch-report.mjs","research/touch.json","qa/report-ui.mjs","qa/fidelity-report.mjs","qa/profile-dom.mjs","research/x-profile-dom.json","qa/evidence.mjs","qa/entry-controls.mjs","qa/fidelity.mjs","qa/gallery.mjs","qa/consumer.mjs","qa/consumer-browser.mjs","qa/agent.mjs","qa/practice.mjs","qa/practice-actions.mjs","qa/practice-walkthrough.mjs","qa/platform.mjs","qa/portable.mjs","qa/data.mjs","qa/discovery.mjs",...(full ? ["qa/gtm.mjs","qa/gtm-kit.json","qa/gtm-market.mjs","qa/gtm-social.mjs","qa/gtm-traffic.mjs"] : [])
   ])
   for (const path of files) check(path)
   const compiled = compileVibe(root,[...files].filter(path => path.endsWith(".vibe")))
@@ -86,7 +86,7 @@ try {
   writeFileSync(join(dir,"index.mjs"),'export * from "./server.js"\nexport * from "./fixtures.js"\n' + (full ? 'export * from "./redact.js"\n' : ""))
   const virtual = [...compiled.keys()].filter(path => !path.endsWith(".vibe"))
   for (const entry of entries) {
-    const own = entry.service === "websites" ? [...entry.files,...generated] : entry.files
+    const own = entry.files.includes("spec/index.md") ? [...entry.files,...generated] : entry.files
     const shipped = [...own.map(publicPath),...virtual.filter(path => own.some(file => path.startsWith(file + ".")))]
     const imports = shipped.filter(path => code.has(path)).flatMap(path => bareImports(code.get(path).text))
     entry.files = [...new Set([...shipped,...imports.some(id => vendored.includes(id)) ? effect : [],...imports.includes("vibestack/emulate") ? runtime : []])]

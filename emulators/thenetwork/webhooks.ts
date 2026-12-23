@@ -217,6 +217,49 @@ export class WebhookDispatcher {
     return results;
   }
 
+  async dispatchMultipart(
+    state: MockSessionState,
+    service: WebhookSubscription["service"],
+    eventType: string,
+    fields: Record<string, string>,
+  ): Promise<DispatchedWebhookResult[]> {
+    const results: DispatchedWebhookResult[] = [];
+    for (const sub of state.webhooks.values()) {
+      if (!sub.active || normalizeMockServiceTag(sub.service) !== normalizeMockServiceTag(service)) continue;
+      if (sub.events.length > 0 && !sub.events.includes("*") && !sub.events.includes(eventType)) continue;
+      this.deliverySeq += 1;
+      const deliveryId = `whd_${state.seed}_${this.deliverySeq.toString(36).padStart(6, "0")}`;
+      const boundary = `twin-${deliveryId}`;
+      const body = Object.entries(fields)
+        .map(([name, value]) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`)
+        .join("") + `--${boundary}--\r\n`;
+      const headers = {
+        "content-type": `multipart/form-data; boundary=${boundary}`,
+        "x-mock-session": state.sessionId,
+      };
+      let status = 0;
+      let error: string | undefined;
+      try {
+        status = (await this.post(sub.url, headers, body)).status;
+      } catch (err) {
+        error = err instanceof Error ? err.message : String(err);
+      }
+      const result: DispatchedWebhookResult = {
+        deliveryId,
+        subscriptionId: sub.id,
+        service,
+        url: sub.url,
+        eventType,
+        ok: status >= 200 && status < 300,
+        status,
+        ...(error ? { error } : {}),
+      };
+      this.recordHistory(result);
+      results.push(result);
+    }
+    return results;
+  }
+
   private async deliverToSubscription(
     state: MockSessionState,
     sub: WebhookSubscription,

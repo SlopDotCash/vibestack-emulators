@@ -1,0 +1,207 @@
+// spec/index.md, "Story: Rehearse a market"
+import { Schema as S } from "effect";
+import { createMarket, type Market } from "../../world/market.vibe";
+import { dayMs, defaultScenario, type Company, type Person } from "../../world/scenario.vibe";
+import { findNamed, findStrong, linkedinOf, rowsOf, same, type Row } from "./apollo-directory.vibe";
+import { domainSchema } from "./apollo-identity.vibe";
+import { read, startVendor, throttled, type Call, type Quota, type Reply } from "./data-vendor.vibe";
+
+export const zeroBounceKey = "sim-zerobounce-api-key";
+export const hunterKey = "sim-hunter-api-key";
+export const recentBounceDays = 30;
+
+type Provider = "zerobounce" | "hunter";
+type Check = { provider: Provider; email: string; status: string; credits: number; at_ms: number; recently_bounced: boolean };
+type Verdict = {
+  readonly status: "valid" | "invalid" | "catch-all" | "unknown" | "do_not_mail"; readonly why: string; readonly bounced: boolean; readonly server: boolean;
+};
+
+const address = /^[a-z0-9_%+'-]+(?:\.[a-z0-9_%+'-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/i;
+const text = S.NonEmptyString.check(S.isMaxLength(254));
+const optional = S.optionalKey(text);
+
+function judge(market: Market, email: string): Verdict {
+  if (email.length > 254 || !address.test(email)) return { status: "invalid", why: "failed_syntax_check", bounced: false, server: false };
+  const { answer, bouncedAtMs } = market.mailbox(email);
+  const bounced = bouncedAtMs !== null && market.now() - bouncedAtMs < recentBounceDays * dayMs;
+  const verdict = (status: Verdict["status"], why = ""): Verdict => ({ status, why, bounced, server: answer !== "no-server" });
+  if (answer === "no-server") return verdict("invalid", "no_dns_entries");
+  if (answer === "refused") return verdict("invalid", "mailbox_not_found");
+  if (answer === "full") return verdict("invalid", "mailbox_quota_exceeded");
+  if (bounced) return verdict("do_not_mail", "global_suppression");
+  if (answer === "no-answer") return verdict("unknown", "timeout_exceeded");
+  return answer === "accepts-all" ? verdict("catch-all") : verdict("valid");
+}
+
+function charge(quota: Quota, credits: number) {
+  quota.credits = Math.max(0, quota.credits - credits);
+  return credits;
+}
+
+function zeroBounceRow(market: Market, { records, quotas }: Call<Provider, Check>["state"], email: string) {
+  const { status, why, bounced, server } = judge(market, email);
+  const [account, domain = ""] = email.split("@");
+  const company = market.companies().find(row => same(domain, row.domain));
+  const known = findStrong(rowsOf(market), { email });
+  const credits = charge(quotas.zerobounce, status === "unknown" ? 0 : 1);
+  records.push({ provider: "zerobounce", email, status, credits, at_ms: market.now(), recently_bounced: bounced });
+  return {
+    address: email, status, sub_status: why, free_email: false, did_you_mean: null, account, domain,
+    domain_age_days: company ? String(Math.floor((market.now() - Date.UTC(company.founded, 0)) / dayMs)) : "", smtp_provider: "",
+    mx_found: server ? "true" : "false", mx_record: server ? company?.mx ?? "" : "", firstname: known?.first ?? null, lastname: known?.last ?? null,
+    gender: null, country: null, region: null, city: null, zipcode: null, processed_at: new Date(market.now()).toISOString().replace("T", " ").replace("Z", ""),
+  };
+}
+
+const single = S.Struct({ api_key: text, email: text, ip_address: S.optionalKey(S.String) });
+const batch = S.Struct({
+  api_key: text, email_batch: S.Array(S.Struct({ email_address: text, ip_address: S.optionalKey(S.NullOr(S.String)) })).check(S.isMinLength(1), S.isMaxLength(200)),
+});
+
+function zeroBounce(market: Market, { req, state }: Call<Provider, Check>): Reply {
+  const quota = state.quotas.zerobounce;
+  const refused = { status: 400, body: { error: "Invalid API key or your account ran out of credits" } };
+  const { api_key } = req.pathname === "/v2/validatebatch" ? read(S.Struct({ api_key: text, email_batch: S.Unknown }), req.body) ?? {} : req.query;
+  if (req.pathname === "/v2/getcredits") return { status: 200, body: { Credits: api_key === zeroBounceKey ? String(quota.credits) : "-1" } };
+  if (api_key !== zeroBounceKey) return refused;
+  if (throttled(quota)) return { status: 429, body: { error: "Too many requests" } };
+  if (req.pathname === "/v2/validate") {
+    const input = read(single, req.query);
+    if (!input) return { status: 400, body: { error: "Missing parameter: email" } };
+    return quota.credits < 1 ? refused : { status: 200, body: zeroBounceRow(market, state, input.email.trim().toLowerCase()) };
+  }
+  const input = read(batch, req.body);
+  if (!input) return { status: 400, body: { email_batch: [], errors: [{ error: "Send 1 to 200 addresses", email_address: "all" }] } };
+  if (quota.credits < input.email_batch.length) return refused;
+  return { status: 200, body: { email_batch: input.email_batch.map(row => zeroBounceRow(market, state, row.email_address.trim().toLowerCase())), errors: [] } };
+}
+
+const hunterFailure = (status: number, id: string, details: string): Reply => ({ status, body: { errors: [{ id, code: status, details }] } });
+const hunterSpend = (used: number) => ({ "x-credits-used": String(used), "x-credits-unit": "credits" });
+const hunterStatus: Readonly<Record<Verdict["status"], readonly [status: string, result: string, score: number]>> = {
+  valid: ["valid", "deliverable", 97], invalid: ["invalid", "undeliverable", 0], "catch-all": ["accept_all", "risky", 62],
+  unknown: ["unknown", "unknown", 40], do_not_mail: ["invalid", "undeliverable", 0],
+};
+const patterns: Readonly<Record<Company["emailPattern"], string>> = { first: "{first}", "first.last": "{first}.{last}", flast: "{f}{last}" };
+const reportedScore: Readonly<Record<NonNullable<Person["reportedEmailState"]>, number>> = { verified: 96, extrapolated: 68, unverified: 45, unavailable: 0 };
+const hunterDate = (market: Market) => new Date(market.now()).toISOString().slice(0, 10);
+
+function verification(market: Market, email: string) {
+  const [status] = hunterStatus[judge(market, email).status];
+  return { date: hunterDate(market), status };
+}
+
+function hunterVerify(market: Market, { req, state }: Call<Provider, Check>): Reply {
+  const input = read(S.Struct({ api_key: optional, email: text }), req.query);
+  if (!input) return hunterFailure(400, "wrong_params", "You are missing the email parameter");
+  const email = input.email.trim().toLowerCase();
+  if (!address.test(email)) return hunterFailure(400, "invalid_email", "The email address is not valid");
+  const { status: found, why, bounced, server } = judge(market, email);
+  const [status, result, score] = hunterStatus[found];
+  const credits = charge(state.quotas.hunter, found === "unknown" ? 0 : 0.5);
+  state.records.push({ provider: "hunter", email, status, credits, at_ms: market.now(), recently_bounced: bounced });
+  return { status: 200, headers: hunterSpend(credits), body: {
+    data: {
+      status, result, score, email, regexp: true, gibberish: false, disposable: false, webmail: false, mx_records: server,
+      smtp_server: server && found !== "unknown", smtp_check: found === "valid" || found === "catch-all" || why === "global_suppression",
+      accept_all: found === "catch-all", block: found === "unknown", sources: [],
+    },
+    meta: { params: { email } },
+  } };
+}
+
+const finder = S.Struct({ api_key: optional, domain: S.optionalKey(domainSchema), company: optional, first_name: optional, last_name: optional, full_name: optional });
+
+function guess({ emailPattern, domain }: Company, first: string, last: string) {
+  const clean = (value: string) => value.normalize("NFKD").toLowerCase().replace(/[^a-z0-9-]/g, "");
+  const [f, l] = [clean(first), clean(last)];
+  if (!f || !l) return null;
+  return { first: f, "first.last": f + "." + l, flast: f.slice(0, 1) + l }[emailPattern] + "@" + domain;
+}
+
+const contact = ({ person, company }: Row) => ({
+  position: person.title, twitter: person.handles.x ?? null, linkedin_url: linkedinOf(person), phone_number: person.phone, company: company.name,
+});
+
+function hunterFind(market: Market, { req, state }: Call<Provider, Check>): Reply {
+  const input = read(finder, req.query);
+  const [first_name, last_name] = input?.full_name ? [input.full_name.split(" ")[0], input.full_name.split(" ").slice(1).join(" ")] : [input?.first_name, input?.last_name];
+  if (!input || !first_name || !last_name || !(input.domain || input.company)) {
+    return hunterFailure(400, "wrong_params", "You are missing one of the domain or company, and first_name and last_name or full_name parameters");
+  }
+  const company = market.companies().find(row => input.domain ? same(input.domain, row.domain) : same(input.company, row.name));
+  const row = company && findNamed(rowsOf(market), { first_name, last_name, domain: company.domain });
+  const email = row?.email ?? (company ? guess(company, first_name, last_name) : null);
+  const score = row?.email ? reportedScore[row.person.reportedEmailState ?? "unverified"] : 30;
+  const credits = charge(state.quotas.hunter, email ? 1 : 0);
+  if (email) state.records.push({ provider: "hunter", email, status: row?.email ? "found" : "pattern", credits, at_ms: market.now(), recently_bounced: false });
+  return { status: 200, headers: hunterSpend(credits), body: {
+    data: {
+      first_name, last_name, email, score: email ? score : null, domain: company?.domain ?? input.domain ?? null, accept_all: company ? company.catchAll : null,
+      ...(row ? contact(row) : { position: null, twitter: null, linkedin_url: null, phone_number: null, company: company?.name ?? null }), sources: [],
+      verification: email && row?.email ? verification(market, email) : { date: null, status: null },
+    },
+    meta: { params: { first_name, last_name, full_name: input.full_name ?? null, domain: input.domain ?? null, company: input.company ?? null, max_duration: null } },
+  } };
+}
+
+const page = S.String.check(S.isPattern(/^\d{1,3}$/));
+const search = S.Struct({ api_key: optional, domain: S.optionalKey(domainSchema), company: optional, limit: S.optionalKey(page), offset: S.optionalKey(page) });
+const levels: Readonly<Record<string, string>> = { owner: "executive", founder: "executive", c_suite: "executive", partner: "executive", vp: "executive", entry: "junior", intern: "junior" };
+
+function hunterSearch(market: Market, { req, state }: Call<Provider, Check>): Reply {
+  const input = read(search, req.query);
+  if (!input || !(input.domain || input.company)) return hunterFailure(400, "wrong_params", "You are missing the domain or company parameter");
+  const [limit, offset] = [Number(input.limit ?? 10), Number(input.offset ?? 0)];
+  if (limit < 1 || limit > 100) return hunterFailure(400, "wrong_params", "The limit must be between 1 and 100");
+  const company = market.companies().find(row => input.domain ? same(input.domain, row.domain) : same(input.company, row.name));
+  const rows = rowsOf(market).flatMap(row => row.company === company && row.email ? { ...row, email: row.email } : []);
+  const shown = rows.slice(offset, offset + limit);
+  const credits = charge(state.quotas.hunter, shown.length ? 1 : 0);
+  if (company) state.records.push({ provider: "hunter", email: company.domain, status: "searched", credits, at_ms: market.now(), recently_bounced: false });
+  return { status: 200, headers: hunterSpend(credits), body: {
+    data: {
+      domain: company?.domain ?? input.domain ?? null, disposable: false, webmail: false, accept_all: company?.catchAll ?? false,
+      pattern: company ? patterns[company.emailPattern] : null, organization: company?.name ?? null, industry: company?.industry ?? null,
+      country: company?.country ?? null, state: company?.state ?? null, city: company?.city ?? null, linked_domains: [],
+      emails: shown.map(({ person, first, last, email }) => ({
+        value: email, type: "personal", confidence: reportedScore[person.reportedEmailState ?? "unverified"], sources: [], first_name: first, last_name: last,
+        position: person.title, seniority: Object.hasOwn(levels, person.seniority) ? levels[person.seniority] : "senior", department: null,
+        linkedin: linkedinOf(person), twitter: person.handles.x ?? null, phone_number: person.phone,
+        verification: person.reportedEmailState === "verified" ? { date: hunterDate(market), status: "valid" } : { date: null, status: null },
+      })),
+    },
+    meta: { results: rows.length, limit, offset, params: { domain: input.domain ?? null, company: input.company ?? null, type: null, seniority: null, department: null } },
+  } };
+}
+
+function hunter(market: Market, call: Call<Provider, Check>): Reply {
+  const { req: { pathname, headers, query }, state } = call;
+  const quota = state.quotas.hunter;
+  const key = query.api_key ?? headers["x-api-key"] ?? headers.authorization?.replace(/^Bearer /, "");
+  if (key !== hunterKey) return hunterFailure(401, "authentication_failed", "No user found for the API key supplied");
+  if (pathname === "/v2/account") {
+    const used = state.records.filter(row => row.provider === "hunter").reduce((sum, row) => sum + row.credits, 0);
+    return { status: 200, body: { data: { plan_name: "Rehearsal", plan_level: 1, team_id: 1, requests: { credits: { used, available: quota.credits + used } } } } };
+  }
+  if (throttled(quota)) return hunterFailure(403, "too_many_requests", "You have reached the rate limit");
+  if (quota.credits < 1) return hunterFailure(429, "usage_limit_reached", "You have reached your usage limit. Upgrade your plan if necessary.");
+  if (pathname === "/v2/email-verifier") return hunterVerify(market, call);
+  return pathname === "/v2/email-finder" ? hunterFind(market, call) : hunterSearch(market, call);
+}
+
+const routes: Readonly<Record<string, (market: Market, call: Call<Provider, Check>) => Reply>> = {
+  "GET /v2/validate": zeroBounce, "GET /v2/getcredits": zeroBounce, "POST /v2/validatebatch": zeroBounce,
+  "GET /v2/email-verifier": hunter, "GET /v2/email-finder": hunter, "GET /v2/domain-search": hunter, "GET /v2/account": hunter,
+};
+
+export async function startVerifierEmulator(port = 0, market: Market = createMarket(defaultScenario)): Promise<{ origin: string; market: Market; close: () => Promise<void> }> {
+  const service = await startVendor<Provider, Check>({
+    service: "verifier", port, market, quotas: () => ({ zerobounce: { credits: 1000, refusals: 0 }, hunter: { credits: 500, refusals: 0 } }),
+    answer(call) {
+      const route = call.req.method + " " + call.req.pathname;
+      return Object.hasOwn(routes, route) ? routes[route](market, call) : undefined;
+    },
+  });
+  return { ...service, market };
+}

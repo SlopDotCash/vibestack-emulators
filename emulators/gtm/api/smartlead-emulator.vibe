@@ -1,0 +1,371 @@
+// spec/index.md, "Story: Rehearse a market"
+// spec/index.md, "Story: Enter a simulation / Only this machine reaches a site, by a loopback name or a hostname the catalog lists"
+import { Schema as S } from "effect";
+import { sendJson, type ParsedRequest } from "vibestack/emulate";
+import { createFixtureServer } from "../../data/fixture-server.vibe";
+import { createMarket, type Market } from "../../world/market.vibe";
+import { dayMs, defaultScenario, isLoopback } from "../../world/scenario.vibe";
+import { mailbox } from "./mail-address.vibe";
+import {
+  clock, createSending, iso, minuteOf, timeZone, uuidOf, type Campaign, type Delivery, type Lead, type LeadState, type Sender, type SendingEvent,
+} from "./sending.vibe";
+import { answer, check, control, send, track, type Answer } from "./sending-routes.vibe";
+
+const text = S.String.check(S.isMaxLength(100_000));
+const title = S.NonEmptyString.check(S.isMaxLength(500));
+const whole = (minimum: number, maximum: number) => S.Int.check(S.isBetween({ minimum, maximum }));
+const flag = S.optionalKey(S.Boolean);
+const optionalText = S.optionalKey(S.NullOr(text));
+const createBody = S.Struct({ name: title, client_id: S.optionalKey(S.NullOr(whole(0, 1_000_000_000))) });
+const scheduleBody = S.Struct({
+  timezone: timeZone, days_of_the_week: S.NonEmptyArray(whole(0, 6)), start_hour: clock, end_hour: clock, min_time_btw_emails: whole(0, 1440),
+  max_new_leads_per_day: whole(1, 100_000), schedule_start_time: S.optionalKey(S.NullOr(S.String.check(S.isPattern(/^\d{4}-\d\d-\d\dT[\d:.]+Z$/)))),
+});
+const untracked = ["DONT_TRACK_EMAIL_OPEN", "DONT_TRACK_LINK_CLICK", "DONT_TRACK_REPLY_TO_AN_EMAIL"] as const;
+const settingsBody = S.Struct({
+  track_settings: S.optionalKey(S.Array(S.Literals(untracked))), stop_lead_settings: S.optionalKey(S.Literals(["REPLY_TO_AN_EMAIL", "CLICK_ON_A_LINK", "OPEN_AN_EMAIL"])),
+  send_as_plain_text: flag,
+});
+const variantFields = { subject: text, email_body: text };
+const sequenceBody = S.Struct({
+  sequences: S.NonEmptyArray(S.Struct({
+    id: S.optionalKey(S.NullOr(S.Int)), seq_number: whole(1, 20), seq_delay_details: S.Struct({ delay_in_days: whole(0, 365) }),
+    subject: S.optionalKey(text), email_body: S.optionalKey(text),
+    seq_variants: S.optionalKey(S.NonEmptyArray(S.Struct({ ...variantFields, variant_label: S.optionalKey(title), id: S.optionalKey(S.NullOr(S.Int)) }))),
+  })),
+});
+schema statusBody { status: "START" | "PAUSED" | "STOPPED" }
+const leadsBody = S.Struct({
+  lead_list: S.NonEmptyArray(S.Struct({
+    email: text, first_name: optionalText, last_name: optionalText, phone_number: S.optionalKey(S.NullOr(S.Union([S.String, S.Finite]))), company_name: optionalText,
+    website: optionalText, location: optionalText, linkedin_profile: optionalText, company_url: optionalText,
+    custom_fields: S.optionalKey(S.Record(S.String, S.Union([S.String, S.Finite, S.Boolean, S.Null]))),
+  })).check(S.isMaxLength(400)),
+  settings: S.optionalKey(S.Struct({ ignore_global_block_list: S.optionalKey(S.Literal(false)), ignore_unsubscribe_list: S.optionalKey(S.Literal(false)),
+    ignore_duplicate_leads_in_other_campaign: flag })),
+});
+const accountsBody = S.Struct({ email_account_ids: S.NonEmptyArray(S.Int) });
+const accountEdit = S.Struct({ max_email_per_day: whole(0, 1000) });
+const warmupEdit = S.Struct({ warmup_enabled: S.Boolean, total_warmup_per_day: S.optionalKey(whole(0, 1000)) });
+const eventTypes = {
+  sent: "EMAIL_SENT", opened: "EMAIL_OPEN", clicked: "EMAIL_LINK_CLICK", replied: "EMAIL_REPLY", bounced: "EMAIL_BOUNCE", unsubscribed: "LEAD_UNSUBSCRIBED",
+} as const;
+const hookBody = S.Struct({
+  id: S.optionalKey(S.NullOr(S.Int)), name: title, webhook_url: S.String.check(S.makeFilter((value: string) => isLoopback(value) || "Webhooks reach only this machine")),
+  event_types: S.NonEmptyArray(S.Literals(Object.values(eventTypes))), categories: S.optionalKey(S.Array(S.String)),
+});
+schema hookRemoval { id: number }
+const replyBody = S.Struct({
+  email_stats_id: S.NonEmptyString, email_body: S.NonEmptyString.check(S.isMaxLength(100_000)), reply_message_id: S.optionalKey(title),
+});
+const pageQuery = S.Struct({
+  api_key: S.String, offset: S.optionalKey(S.String.check(S.isPattern(/^\d{1,6}$/))), limit: S.optionalKey(S.String.check(S.isPattern(/^(?:[1-9]\d?|100)$/))),
+  email_status: S.optionalKey(S.Literals(["opened", "clicked", "replied", "unsubscribed", "bounced"])),
+  email_sequence_number: S.optionalKey(S.String.check(S.isPattern(/^\d{1,2}$/))),
+});
+type Hook = { readonly id: number; readonly campaign: Campaign; readonly name: string; readonly webhook_url: string; readonly event_types: readonly string[]; readonly categories: readonly string[] };
+
+const campaignStatus = { draft: "DRAFTED", active: "ACTIVE", paused: "PAUSED", completed: "COMPLETED", stopped: "STOPPED" } as const;
+const leadStatus: Record<LeadState, string> = {
+  active: "INPROGRESS", paused: "PAUSED", completed: "COMPLETED", replied: "COMPLETED", engaged: "COMPLETED", bounced: "STOPPED", unsubscribed: "STOPPED",
+};
+const fail = (status: number, message: string) => answer({ ok: false, message }, status);
+const ok = (more: object = {}) => answer({ ok: true, ...more });
+const missing = (what: string) => fail(404, what + " not found");
+const statsId = (row: Delivery) => uuidOf("stats-" + row.messageId);
+const at = (ms: number | undefined) => ms ? iso(ms) : null;
+
+function statistics(campaign: Campaign, lead: Lead, row: Delivery) {
+  return {
+    stats_id: statsId(row), lead_name: [lead.vars.first_name, lead.vars.last_name].filter(Boolean).join(" "), lead_email: lead.email, lead_category: null,
+    sequence_number: row.step + 1, email_campaign_seq_id: campaign.serial * 100 + row.step + 1, seq_variant_id: null, email_subject: row.subject,
+    email_message: row.html || row.text, sent_time: iso(row.atMs), open_time: at(row.opens.at(0)), click_time: at(row.clicks.at(0)), reply_time: at(row.repliedMs),
+    open_count: row.opens.length, click_count: row.clicks.length, is_unsubscribed: lead.state === "unsubscribed", is_bounced: row.bouncedMs > 0,
+  };
+}
+
+export async function startSmartleadEmulator(port = 0, market: Market = createMarket(defaultScenario)): Promise<{ origin: string; market: Market; close: () => Promise<void> }> {
+  if (port !== 0 && (!Number.isSafeInteger(port) || port < 1024 || port > 65535)) throw new Error("Invalid Smartlead emulator port");
+  const hooks = new Map<number, Hook>();
+  let origin = "", bornMs = 0, hookCount = 0;
+  const sending = createSending(market, {
+    name: "Smartlead", origin: () => origin, tell,
+    restart() {
+      hooks.clear();
+      bornMs = market.now();
+    },
+  });
+
+  function tell(event: SendingEvent) {
+    if (event.kind === "completed" || event.kind === "account-error" || event.kind === "auto-replied") return;
+    const { kind, atMs, campaign, lead, delivery, message, url } = event;
+    const event_type = eventTypes[kind];
+    const sent = { message_id: delivery.messageId, html: delivery.html, text: delivery.text, time: iso(delivery.atMs) };
+    for (const hook of hooks.values()) {
+      if (hook.campaign !== campaign || !hook.event_types.includes(event_type)) continue;
+      sending.post(hook.webhook_url, {
+        webhook_id: hook.id, webhook_name: hook.name, event_type, event_timestamp: iso(atMs), campaign_id: campaign.serial, campaign_name: campaign.name,
+        campaign_status: campaignStatus[campaign.state], client_id: null, stats_id: statsId(delivery), sl_email_lead_id: lead.serial, sl_email_lead_map_id: lead.serial,
+        sequence_number: delivery.step + 1, from_email: delivery.account, to_email: lead.email, to_name: [lead.vars.first_name, lead.vars.last_name].filter(Boolean).join(" "),
+        subject: delivery.subject, sent_message: sent, ...(kind === "clicked" ? { link_clicked: url } : {}),
+        ...(message && kind === "replied" ? {
+          reply_message: { message_id: message.messageId, html: "<div>" + message.text + "</div>", text: message.text, time: iso(message.atMs) },
+        } : {}),
+      }, delivery.account);
+    }
+  }
+
+  const accountId = (sender: Sender) => [...sending.senders.keys()].indexOf(sender.email) + 1;
+  const accountView = (sender: Sender) => ({
+    id: accountId(sender), created_at: iso(bornMs), updated_at: iso(bornMs), user_id: 1, from_name: sender.name, from_email: sender.email, username: sender.email,
+    type: "GMAIL", message_per_day: sender.dailyLimit, is_smtp_success: sender.state !== "error", is_imap_success: true,
+    daily_sent_count: sender.sentAtMs.filter(ms => ms > market.now() - dayMs).length,
+    warmup_details: { status: sender.warmup ? "ACTIVE" : "INACTIVE", max_email_per_day: sender.warmupDaily, warmup_reputation: "100%" },
+  });
+  const accountsOf = (campaign: Campaign) => campaign.accounts.flatMap(email => sending.senders.get(email) ?? []).map(accountView);
+
+  function campaignView(campaign: Campaign) {
+    const { settings, windows, serial, createdMs, updatedMs, name, state } = campaign;
+    const clockOf = (minute: number) => String(Math.floor(minute / 60)).padStart(2, "0") + ":" + String(minute % 60).padStart(2, "0");
+    return {
+      id: serial, user_id: 1, created_at: iso(createdMs), updated_at: iso(updatedMs), status: campaignStatus[state], name,
+      track_settings: [...settings.trackOpens ? [] : [untracked[0]], ...settings.trackClicks ? [] : [untracked[1]]],
+      scheduler_cron_value: windows.length ? { tz: windows[0].timeZone, days: windows[0].days, startHour: clockOf(windows[0].fromMinute), endHour: clockOf(windows[0].toMinute) } : null,
+      min_time_btwn_emails: settings.gapMs / 60_000, max_leads_per_day: settings.newLeadsDaily,
+      stop_lead_settings: settings.stopOnOpen ? "OPEN_AN_EMAIL" : settings.stopOnClick ? "CLICK_ON_A_LINK" : "REPLY_TO_AN_EMAIL",
+      send_as_plain_text: settings.plainText, client_id: null,
+    };
+  }
+
+  function sequence(campaign: Campaign, method: string, input: unknown): Answer {
+    if (method === "GET") {
+      return answer(campaign.steps.map(({ delayMs, variants }, n) => ({
+        id: campaign.serial * 100 + n + 1, email_campaign_id: campaign.serial, created_at: iso(campaign.updatedMs), updated_at: iso(campaign.updatedMs), seq_number: n + 1,
+        seq_delay_details: { delayInDays: delayMs / dayMs }, subject: variants[0].subject, email_body: variants[0].html,
+        sequence_variants: variants.length > 1 ? variants.map(row => ({ subject: row.subject, email_body: row.html })) : null,
+      })));
+    }
+    const body = check(sequenceBody, input);
+    if ("why" in body) return fail(400, body.why);
+    const rows = body.value.sequences.toSorted((a, b) => a.seq_number - b.seq_number);
+    if (rows.some((row, n) => row.seq_number !== n + 1)) return fail(400, "Number the sequence from 1 without gaps");
+    const steps = rows.map(({ seq_delay_details, seq_variants, subject = "", email_body = "" }) => ({
+      delayMs: seq_delay_details.delay_in_days * dayMs, variants: (seq_variants ?? [{ subject, email_body }]).map(row => ({ subject: row.subject, html: row.email_body })),
+    }));
+    if (steps.some(step => step.variants.some(row => !row.html.trim()))) return fail(400, "Write an email_body for each step");
+    campaign.steps = steps;
+    return ok({ data: "success" });
+  }
+
+  function leads(campaign: Campaign, method: string, input: unknown, offset: number, limit: number): Answer {
+    if (method === "GET") {
+      return answer({
+        total_leads: String(campaign.leads.length), offset, limit,
+        data: campaign.leads.slice(offset, offset + limit).map(lead => {
+          const { first_name = null, last_name = null, company_name = null, phone_number = null, website = null } = lead.vars;
+          return {
+            campaign_lead_map_id: lead.serial, status: lead.state === "active" && !lead.sends.length ? "STARTED" : leadStatus[lead.state], created_at: iso(lead.createdMs),
+            lead: { id: lead.serial, email: lead.email, first_name, last_name, company_name, phone_number, website, is_unsubscribed: lead.state === "unsubscribed" },
+          };
+        }),
+      });
+    }
+    const body = check(leadsBody, input);
+    if ("why" in body) return fail(400, body.why);
+    const { lead_list, settings } = body.value;
+    const count = { upload_count: 0, already_added_to_campaign: 0, duplicate_count: 0, invalid_email_count: 0, unsubscribed_leads: 0 };
+    for (const { custom_fields = {}, ...fields } of lead_list) {
+      const email = fields.email.trim().toLowerCase();
+      if (!mailbox(email)) {
+        count.invalid_email_count++;
+        continue;
+      }
+      if (!settings?.ignore_duplicate_leads_in_other_campaign && sending.campaigns.some(row => row !== campaign && row.leads.some(lead => lead.email === email))) {
+        count.duplicate_count++;
+        continue;
+      }
+      const vars = Object.fromEntries(Object.entries({ ...custom_fields, ...fields }).flatMap(([name, value]) => value === null ? [] : [[name, String(value)] as const]));
+      const { lead, added } = sending.enroll(campaign, email, vars);
+      if (!added) count.already_added_to_campaign++;
+      else if (lead.state === "unsubscribed") count.unsubscribed_leads++;
+      else count.upload_count++;
+    }
+    return ok({ ...count, total_leads: lead_list.length });
+  }
+
+  function history(campaign: Campaign, id: number): Answer {
+    const lead = campaign.leads.find(row => row.serial === id);
+    if (!lead) return missing("Lead");
+    const threads = new Set(lead.sends.map(row => row.threadId));
+    const accounts = [...new Set(lead.sends.map(row => row.account))];
+    const rows = [
+      ...lead.sends.map(row => ({ atMs: row.atMs, view: { stats_id: statsId(row), type: "SENT", message_id: row.messageId, time: iso(row.atMs), email_body: row.html || row.text,
+        subject: row.subject, email_seq_number: String(row.step + 1), open_count: row.opens.length, click_count: row.clicks.length } })),
+      ...accounts.flatMap(account => sending.received(account)).filter(row => threads.has(row.threadId)).map(row => ({ atMs: row.atMs, view: {
+        stats_id: statsId(lead.sends.find(sent => sent.messageId === row.inReplyTo) ?? lead.sends[0]), type: "REPLY", message_id: row.messageId, time: iso(row.atMs),
+        email_body: row.text, subject: row.subject } })),
+      ...sending.manual.filter(row => threads.has(row.threadId)).map(row => ({ atMs: row.atMs, view: { stats_id: null, type: "SENT", message_id: row.messageId, time: iso(row.atMs),
+        email_body: row.html, subject: row.subject } })),
+    ];
+    return answer({ history: rows.toSorted((a, b) => a.atMs - b.atMs).map(row => row.view), from: accounts[0] ?? null, to: lead.email });
+  }
+
+  function replyTo(campaign: Campaign, input: unknown): Answer {
+    const body = check(replyBody, input);
+    if ("why" in body) return fail(400, body.why);
+    const { email_stats_id, email_body, reply_message_id } = body.value;
+    const sent = campaign.leads.flatMap(lead => lead.sends).find(row => statsId(row) === email_stats_id);
+    const message = sent && sending.received(sent.account).findLast(row => row.threadId === sent.threadId && (!reply_message_id || row.messageId === reply_message_id));
+    if (!message) return missing("Reply");
+    const row = sending.reply(sent.account, message, { subject: "", html: email_body, text: "" });
+    return typeof row === "string" ? fail(row === "throttle" ? 429 : 400, "The reply was not sent: " + row) : ok({ message_id: row.messageId });
+  }
+
+  function hookRoute(campaign: Campaign, method: string, input: unknown): Answer {
+    const view = ({ id, name, webhook_url, event_types, categories }: Hook) =>
+      ({ id, name, webhook_url, event_types, categories, email_campaign_id: campaign.serial });
+    if (method === "GET") return answer([...hooks.values()].filter(row => row.campaign === campaign).map(view));
+    if (method === "DELETE") {
+      const body = check(hookRemoval, input);
+      if ("why" in body) return fail(400, body.why);
+      if (hooks.get(body.value.id)?.campaign !== campaign) return missing("Webhook");
+      hooks.delete(body.value.id);
+      return ok();
+    }
+    const body = check(hookBody, input);
+    if ("why" in body) return fail(400, body.why);
+    const { id, name, webhook_url, event_types, categories = [] } = body.value;
+    if (id && hooks.get(id)?.campaign !== campaign) return missing("Webhook");
+    const hook: Hook = { id: id || ++hookCount, campaign, name, webhook_url, event_types, categories };
+    hooks.set(hook.id, hook);
+    return ok({ data: view(hook) });
+  }
+
+  function configure(campaign: Campaign, part: string, input: unknown): Answer {
+    if (part === "schedule") {
+      const body = check(scheduleBody, input);
+      if ("why" in body) return fail(400, body.why);
+      const { timezone, days_of_the_week, start_hour, end_hour, min_time_btw_emails, max_new_leads_per_day, schedule_start_time } = body.value;
+      campaign.windows = [{ timeZone: timezone, days: days_of_the_week, fromMinute: minuteOf(start_hour), toMinute: minuteOf(end_hour),
+        startMs: schedule_start_time ? Date.parse(schedule_start_time) || 0 : 0, endMs: Infinity }];
+      Object.assign(campaign.settings, { gapMs: min_time_btw_emails * 60_000, newLeadsDaily: max_new_leads_per_day });
+    } else if (part === "settings") {
+      const body = check(settingsBody, input);
+      if ("why" in body) return fail(400, body.why);
+      const { track_settings: off, stop_lead_settings: stop, send_as_plain_text } = body.value;
+      const { settings } = campaign;
+      if (off) Object.assign(settings, { trackOpens: !off.includes(untracked[0]), trackClicks: !off.includes(untracked[1]) });
+      if (stop) Object.assign(settings, { stopOnOpen: stop === "OPEN_AN_EMAIL", stopOnClick: stop === "CLICK_ON_A_LINK" });
+      settings.plainText = send_as_plain_text ?? settings.plainText;
+    } else {
+      const body = check(statusBody, input);
+      if ("why" in body) return fail(400, body.why);
+      if (body.value.status !== "START") sending.halt(campaign, body.value.status === "PAUSED" ? "paused" : "stopped");
+      else {
+        const why = campaign.state === "stopped" ? "A stopped campaign cannot start again" : sending.start(campaign);
+        if (why) return fail(400, why);
+      }
+      return ok();
+    }
+    sending.touch(campaign);
+    return ok();
+  }
+
+  function campaignAccounts(campaign: Campaign, method: string, input: unknown): Answer {
+    if (method === "GET") return answer(accountsOf(campaign));
+    const body = check(accountsBody, input);
+    if ("why" in body) return fail(400, body.why);
+    const rows = [...sending.senders.values()];
+    const emails = body.value.email_account_ids.map(id => rows.at(id - 1)?.email);
+    if (emails.includes(undefined) || body.value.email_account_ids.some(id => id < 1)) return missing("Email account");
+    const chosen = emails.flatMap(email => email ?? []);
+    campaign.accounts = method === "DELETE" ? campaign.accounts.filter(email => !chosen.includes(email)) : [...new Set([...campaign.accounts, ...chosen])];
+    sending.touch(campaign);
+    return ok({ result: accountsOf(campaign).map(({ id }) => ({ email_campaign_id: campaign.serial, email_account_id: id })) });
+  }
+
+  function accountRoute(method: string, id: string | undefined, part: string | undefined, input: unknown, offset: number, limit: number): Answer {
+    const rows = [...sending.senders.values()];
+    if (!id) return method === "GET" ? answer(rows.slice(offset, offset + limit).map(accountView)) : fail(404, "Unknown route");
+    const sender = rows.find(row => accountId(row) === Number(id));
+    if (!sender) return missing("Email account");
+    if (method === "GET" && !part) return answer(accountView(sender));
+    if (method !== "POST") return fail(404, "Unknown route");
+    if (part) {
+      const body = check(warmupEdit, input);
+      if ("why" in body) return fail(400, body.why);
+      Object.assign(sender, { warmup: body.value.warmup_enabled, warmupDaily: body.value.total_warmup_per_day ?? sender.warmupDaily });
+    } else {
+      const body = check(accountEdit, input);
+      if ("why" in body) return fail(400, body.why);
+      sender.dailyLimit = body.value.max_email_per_day;
+    }
+    return ok({ emailAccountId: accountId(sender) });
+  }
+
+  function route(req: ParsedRequest): Answer {
+    const query = check(pageQuery, req.query);
+    if ("why" in query) return fail(400, query.why);
+    const { offset: from = "0", limit: size = "100", email_status, email_sequence_number } = query.value;
+    const offset = Number(from), limit = Number(size), { method, body } = req;
+    const path = req.pathname.slice("/api/v1".length).replace(/\/$/, "");
+    const [, accountKey, accountPart] = /^\/email-accounts(?:\/(\d+)(?:\/(warmup))?)?$/.exec(path) ?? [];
+    if (/^\/email-accounts(?:\/|$)/.test(path)) return accountRoute(method, accountKey, accountPart, body, offset, limit);
+    if (path === "/campaigns/create" && method === "POST") {
+      const input = check(createBody, body);
+      if ("why" in input) return fail(400, input.why);
+      const campaign = sending.create(input.value.name);
+      Object.assign(campaign.settings, { trackOpens: true, trackClicks: true });
+      return ok({ id: campaign.serial, name: campaign.name, created_at: iso(campaign.createdMs) });
+    }
+    if (path === "/campaigns" && method === "GET") return answer(sending.campaigns.map(campaignView));
+    const [, id, part, child, leaf] = /^\/campaigns\/(\d+)(?:\/([a-z-]+))?(?:\/(\d+)\/([a-z-]+))?$/.exec(path) ?? [];
+    if (!id) return fail(404, "Unknown route");
+    const campaign = sending.campaigns.find(row => row.serial === Number(id));
+    if (!campaign) return missing("Campaign");
+    const reads = method === "GET", writes = method === "POST";
+    if (child) return reads && part === "leads" && leaf === "message-history" ? history(campaign, Number(child)) : fail(404, "Unknown route");
+    if (!part && reads) return answer(campaignView(campaign));
+    if (part === "sequences" && (reads || writes)) return sequence(campaign, method, body);
+    if (part === "leads" && (reads || writes)) return leads(campaign, method, body, offset, limit);
+    if (part === "webhooks" && (reads || writes || method === "DELETE")) return hookRoute(campaign, method, body);
+    if (part === "email-accounts" && (reads || writes || method === "DELETE")) return campaignAccounts(campaign, method, body);
+    if (part === "reply-email-thread" && writes) return replyTo(campaign, body);
+    if (part === "statistics" && reads) {
+      const rows = campaign.leads.flatMap(lead => lead.sends.map(row => statistics(campaign, lead, row))).filter(row =>
+        (!email_sequence_number || row.sequence_number === Number(email_sequence_number)) && (!email_status || {
+          opened: row.open_count > 0, clicked: row.click_count > 0, replied: row.reply_time !== null, unsubscribed: row.is_unsubscribed, bounced: row.is_bounced,
+        }[email_status]));
+      return answer({ total_stats: String(rows.length), data: rows.slice(offset, offset + limit), offset, limit });
+    }
+    return writes && (part === "schedule" || part === "settings" || part === "status") ? configure(campaign, part, body) : fail(404, "Unknown route");
+  }
+
+  const server = await createFixtureServer<Record<string, never>>({
+    options: { host: "127.0.0.1", port, maxBodyBytes: 1024 * 1024, maxRequestLog: 1 },
+    createInitial: () => ({}),
+    onReset: () => sending.reset(),
+    scopeRequest(req) {
+      if (req.headers.origin !== undefined || req.headers.cookie !== undefined || req.headers.host !== "127.0.0.1:" + String(req.socket.localPort)) return false;
+      return { log: "metadata" };
+    },
+    onControl: (req, res) => control(sending, market, req, res),
+    onRequest(req, res, ctx) {
+      ctx.requests.clear();
+      sending.current();
+      if (req.method === "GET" && req.pathname === "/health") return sendJson(res, 200, { service: "smartlead" });
+      if (track(sending, req, res)) return;
+      if (!req.pathname.startsWith("/api/v1/")) return sendJson(res, 404, { message: "Unknown route" });
+      if (req.query.api_key !== "rehearsal-smartlead") return sendJson(res, 401, { message: "Invalid API key" });
+      return send(res, route(req));
+    },
+  });
+  origin = server.origin;
+  return {
+    origin, market,
+    close() {
+      sending.stop();
+      return server.stop();
+    },
+  };
+}

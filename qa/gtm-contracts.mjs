@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import { request } from "node:http";
 import { diffShapes, extractShape } from "vibestack/emulate";
 import { apolloApiKey } from "../emulators/gtm/api/apollo-query.vibe";
+import { gtmHealthPath } from "../emulators/gtm/service.vibe";
 import { engagement } from "./gtm-engagement.mjs";
 import { instantly } from "./gtm-instantly.mjs";
+import { marketProbes } from "./gtm-market.mjs";
 import { outreach } from "./gtm-outreach.mjs";
 import { boardRoutes, replayBoard } from "./board-parity.mjs";
 
@@ -322,9 +324,12 @@ async function pageReels(call) {
 
 async function marketing(call) {
   const submit = (route, fields, status = 200) => call("/action/" + route, {format: "html", status,
-    body: new URLSearchParams({productId: "demo", accountId: "operator", target: "studio.example", subject: "Workshop",
-      body: sample, amountCents: "0", scenario: "silent", ...fields})});
-  const ad = {id: "demo-ad", amountCents: "125", scenario: "timeout"};
+    body: new URLSearchParams({productId: "demo", accountId: "operator", target: "team@studio.example", subject: "Workshop",
+      body: sample, amountCents: "0", ...fields})});
+  const force = (id, outcome) => call("/__control/outcomes", {body: {id, outcome}});
+  const ad = {id: "demo-ad", amountCents: "125"};
+  await submit("google-ads/ad", {...ad, id: "demo-menu", scenario: "timeout"}, 400);
+  await force(ad.id, "timeout");
   const lost = await submit("google-ads/ad", ad).then(() => false, err => err.code === "ECONNRESET");
   requireThat(lost, "expected lost acknowledgement");
   const state = async () => (await call("/__control/state")).state;
@@ -332,7 +337,10 @@ async function marketing(call) {
   const replay = await submit("google-ads/ad", ad);
   requireThat(replay.includes('data-replayed="true"') && replay.includes('data-state="confirmed"'), "idempotent receipt replay");
   await submit("google-ads/ad", {...ad, amountCents: "250"}, 409);
-  await submit("email/message", {id: "demo-stop", scenario: "stop"});
+  await force("demo-stop", "stop");
+  await submit("email/message", {id: "demo-stop"});
+  requireThat((await state()).replies === 0, "reply before the clock moved");
+  await call("/__control/clock", {body: {advance_ms: 7200000}});
   await submit("email/message", {id: "demo-follow"}, 403);
   await submit("craigslist/message", {id: "demo-prohibited"}, 422);
   const totals = await state();
@@ -340,8 +348,9 @@ async function marketing(call) {
 }
 
 export const providerProbes = { boards, apollo, engagement, instantly, outreach, mail, community, social, professional, threads, pinterest, "page-reels": pageReels, marketing };
+export { marketProbes };
 
-export async function checkContract(name, port, report, probe = providerProbes[name]) {
+export async function checkContract(name, port, report, probe = providerProbes[name] ?? marketProbes[name]) {
   requireThat(Number.isInteger(port) && port >= 1024 && port <= 65535, "invalid local port");
   const call = (path, options = {}) => {
     report.calls++;
@@ -351,9 +360,10 @@ export async function checkContract(name, port, report, probe = providerProbes[n
   call.omissions = (resource, value, fields) => {
     for (const key of fields) if (!(key in value)) report.omittedFields.push(resource + "." + key);
   };
-  const health = await call("/health");
+  const route = gtmHealthPath(name);
+  const health = await call(route);
   const identity = {marketing: "gtm-rehearsal", pinterest: "pins"}[name] ?? name;
-  requireThat(health.service === identity, "service identity");
+  requireThat(route === "/health" ? health.service === identity : health.ok === true, "service identity");
   const protectedRoute = {
     mail: "/gmail/v1/users/me/profile", community: "/youtube/v3/commentThreads", social: "/2/users/me",
     professional: "/v2/me?projection=(id)", threads: "/v1.0/me?fields=id", pinterest: "/v5/user_account",

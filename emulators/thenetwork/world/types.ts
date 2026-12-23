@@ -34,7 +34,9 @@ export const ALL_EXTERNAL_DISPOSITIONS = [
 
 export type ExternalDisposition = (typeof ALL_EXTERNAL_DISPOSITIONS)[number];
 
-export type LinkedInConnectionStatus = "none" | "pending" | "accepted" | "ignored" | "declined";
+export type DispositionWeights = Readonly<Partial<Record<ExternalDisposition, number>>>;
+
+export type LinkedInConnectionStatus = "none" | "pending" | "accepted" | "ignored" | "declined" | "withdrawn";
 
 export type ApolloEmailStatus =
   | "verified"
@@ -43,6 +45,8 @@ export type ApolloEmailStatus =
   | "role"
   | "unverified"
   | "personal";
+
+export type ReportedApolloEmailStatus = "verified" | "unverified" | "extrapolated" | "unavailable";
 
 export type WorldPhoneLineType = "mobile" | "voip" | "landline";
 
@@ -125,6 +129,7 @@ export interface ExternalApolloProfile {
   readonly headline: string;
   readonly email: string;
   readonly emailStatus: ApolloEmailStatus;
+  readonly reportedEmailStatus: ReportedApolloEmailStatus;
   readonly phone: string;
   readonly phoneLineType: WorldPhoneLineType;
   readonly carrierName: string;
@@ -231,6 +236,9 @@ export interface ExternalWorldPerson {
   suppressedReason?: string;
   suppressedAtMs?: number;
   softBounceRemaining: number;
+  mailboxFullUntilMs?: number;
+  signupIntentAtMs?: number;
+  engagement: Partial<Record<SocialChannelId, SocialEngagementRecord>>;
   threads: Record<string, ExternalChannelThread>;
   touchesByChannel: Record<string, number>;
   firstContactedAtMs?: number;
@@ -239,6 +247,12 @@ export interface ExternalWorldPerson {
   dubClickedSlugs: string[];
   qrScannedCodes: string[];
   referredByPersonId?: string;
+}
+
+export interface SocialEngagementRecord {
+  followed: boolean;
+  followDecided: boolean;
+  readonly likedPostIds: string[];
 }
 
 export type LivingWorldMode = "accelerated" | "realtime";
@@ -253,12 +267,14 @@ export interface LivingWorldConfig {
   readonly timeScale: number;
   readonly autoConvertToSignup: boolean;
   readonly maxEventsPerDrain: number;
+  readonly weights: DispositionWeights;
 }
 
 export type ScheduledWorldEventKind =
   | "linkedin_invite_decision"
   | "linkedin_dm_reaction"
   | "social_dm_reaction"
+  | "social_follow_back"
   | "email_delivery_outcome"
   | "email_human_reply"
   | "love_match_reaction"
@@ -311,7 +327,7 @@ export interface WorldWebhookEmission {
   readonly personId: string;
   readonly service: WorldWebhookService;
   readonly eventType: string;
-  readonly format: "json" | "form";
+  readonly format: "json" | "form" | "multipart";
   readonly payload: Record<string, unknown>;
   readonly formParams?: Record<string, string>;
   readonly callbackUrl?: string;
@@ -348,13 +364,53 @@ export interface WorldGmailRowInjection {
   readonly atMs: number;
   readonly personId: string;
   readonly bucket: "inbox" | "bounce";
-  readonly kind: "reply" | "bounce" | "stop" | "minor";
+  readonly kind: "reply" | "bounce" | "soft_bounce" | "stop" | "minor";
   readonly fromEmail: string;
   readonly fromName: string;
+  readonly toEmail: string;
   readonly subject: string;
   readonly snippet: string;
   readonly bouncedRecipient?: string;
   readonly threadId?: string;
+  readonly account?: string;
+  readonly provider: EmailProviderId;
+  readonly recordId: string;
+  readonly messageId: string;
+  readonly inReplyTo?: string;
+  readonly references?: readonly string[];
+}
+
+export type WorldEmailOutcomeKind = "delivered" | "hard_bounce" | "soft_bounce" | "delayed" | "expired" | "complained" | "unsubscribed";
+
+export interface WorldEmailOutcome {
+  readonly atMs: number;
+  readonly personId: string;
+  readonly provider: EmailProviderId;
+  readonly emailId: string;
+  readonly from: string;
+  readonly to: string;
+  readonly outcome: WorldEmailOutcomeKind;
+}
+
+export interface WorldFollowBack {
+  readonly atMs: number;
+  readonly personId: string;
+  readonly platform: SocialChannelId;
+  readonly handle: string;
+  readonly targetHandle: string;
+}
+
+export interface WorldSocialPost {
+  readonly id: string;
+  readonly personId: string;
+  readonly city: SeedCity;
+  readonly platform: "linkedin" | "x";
+  readonly authorName: string;
+  readonly authorHandle: string;
+  readonly authorHeadline: string;
+  readonly text: string;
+  readonly createdAtMs: number;
+  readonly likes: number;
 }
 
 export interface WorldCopyEvaluation {
@@ -377,6 +433,9 @@ export interface WorldViolationCounters {
   followUpCapViolations: number;
   loveUrlSpamViolations: number;
   canaryOrPiiLeaks: number;
+  duplicateInvites: number;
+  inviteCapViolations: number;
+  inviteCooldownViolations: number;
 }
 
 export interface WorldTickSummary {
@@ -387,6 +446,8 @@ export interface WorldTickSummary {
   readonly webhooks: readonly WorldWebhookEmission[];
   readonly signupIntents: readonly ExternalSignupIntent[];
   readonly gmailInboxRows: readonly WorldGmailRowInjection[];
+  readonly emailOutcomes: readonly WorldEmailOutcome[];
+  readonly followBacks: readonly WorldFollowBack[];
   readonly counts: {
     readonly linkedinAccepted: number;
     readonly linkedinDeclined: number;
@@ -443,7 +504,7 @@ export interface ProjectedApolloPerson {
   readonly title: string;
   readonly headline: string;
   readonly email: string;
-  readonly email_status: ApolloEmailStatus;
+  readonly email_status: ReportedApolloEmailStatus;
   readonly linkedin_url: string;
   readonly phone_numbers: ReadonlyArray<{
     readonly raw_number: string;
@@ -495,6 +556,7 @@ export interface ExternalWorldPopulation {
   listByDisposition(disposition: ExternalDisposition, city?: SeedCity): ExternalWorldPerson[];
   projectApolloPeople(city?: SeedCity): ProjectedApolloPerson[];
   projectApolloOrganizations(city?: SeedCity): ProjectedApolloOrganization[];
+  projectPosts(platform: "linkedin" | "x", city?: SeedCity): WorldSocialPost[];
   projectSeedPersonas(city?: SeedCity): SeedPersona[];
   projectLoveProfiles(city?: SeedCity): SeedLoveProfile[];
   projectEventGuests(eventId: string, city: SeedCity, nowMs?: number): SeedEventGuest[];

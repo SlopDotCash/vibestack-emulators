@@ -6,7 +6,11 @@ import {
   apolloApiKey, bulkMatchPath, companyPath, domainSchema, enrichPath, invalid, legacySearchPath, matchOptions, matchPath, maxQueryBytes, readDetail,
   readCompanyFilters, readFilters, searchPath, type MatchDetail,
 } from "./apollo-query.vibe";
-import { digest } from "./shared.host.ts";
+import {
+  findNamed, findStrong, fundingOf, hasPhrase, hasWords, likeness, linkedinOf, rowsOf, same, whereOf, type Row,
+} from "./apollo-directory.vibe";
+import { createMarket, type Market } from "../../world/market.vibe";
+import { defaultScenario, type Company } from "../../world/scenario.vibe";
 
 type WireRequest = { url: URL; rawBytes: Uint8Array; headers: Readonly<Record<string, string>> };
 type Filters = Effect.Success<ReturnType<typeof readFilters>>;
@@ -55,45 +59,27 @@ function searchParams(values: Record<string, unknown>) {
   return values;
 }
 
-const samples = [
-  {
-    id: "000000000000000000000001", first_name: "Avery", last_name: "Rowan", title: "Founder",
-    seniority: "founder", location: "San Francisco", company: "Orbit Tools", domain: "orbit.example",
-    headquarters: "San Francisco", email: "avery@orbit.example", email_status: "verified",
-  },
-  {
-    id: "000000000000000000000002", first_name: "Sam", last_name: "Reed", title: "Head of Sales",
-    seniority: "head", location: "New York", company: "Orbit Tools", domain: "orbit.example",
-    headquarters: "San Francisco", email: "sam@orbit.example", email_status: null,
-  },
-  {
-    id: "000000000000000000000003", first_name: "Devin", last_name: "Vale", title: "Marketing Director",
-    seniority: "director", location: "New York", company: "Pine Labs", domain: "pine.example",
-    headquarters: "Boston", email: "devin@pine.example", email_status: "unverified",
-  },
-] as const;
-
-function searchSamples(query: Filters) {
-  const matches = (value: string, choices?: readonly string[]) =>
-    !choices || choices.some(item => value.toLowerCase().includes(item.toLowerCase()));
-  const rows = samples.filter(row =>
-    matches(row.title, query.person_titles) && matches(row.location, query.person_locations) &&
-    matches(row.headquarters, query.organization_locations) &&
-    (!query.person_seniorities || query.person_seniorities.includes(row.seniority)) &&
-    (!query.q_organization_domains_list || query.q_organization_domains_list.some(domain => domain.toLowerCase() === row.domain)) &&
-    matches(row.company + " " + row.title, query.q_keywords ? [query.q_keywords] : undefined));
+function searchPeople(market: Market, query: Filters) {
+  const any = (choices: readonly string[] | undefined, match: (choice: string) => boolean) => !choices || choices.some(match);
+  const rows = rowsOf(market).filter(row => {
+    const { person: { title, seniority, name }, company } = row;
+    return any(query.person_titles, item => hasWords(title, item)) && any(query.person_locations, item => hasPhrase(whereOf({ ...row, city: row.person.city }), item)) &&
+      any(query.organization_locations, item => hasPhrase(whereOf(company), item)) && any(query.person_seniorities, item => item === seniority) &&
+      any(query.q_organization_domains_list, item => same(item, company.domain)) &&
+      (!query.q_keywords || hasWords([name, title, company.name, company.industry].join(" "), query.q_keywords));
+  });
   const offset = (query.page - 1) * query.per_page;
   return { rows: rows.slice(offset, offset + query.per_page), total: rows.length };
 }
 
-function obfuscated({ rows, total }: ReturnType<typeof searchSamples>) {
-  return { total_entries: total, people: rows.map(row => ({
-    id: row.id, first_name: row.first_name, last_name_obfuscated: row.last_name.slice(0, 1) + "***",
-    title: row.title, has_email: true, organization: { name: row.company },
+function obfuscated({ rows, total }: ReturnType<typeof searchPeople>) {
+  return { total_entries: total, people: rows.map(({ person, company, first, last, email }) => ({
+    id: person.id, first_name: first, last_name_obfuscated: last.slice(0, 1) + "***",
+    title: person.title, has_email: email !== null, organization: { name: company.name },
   })) };
 }
 
-function legacy({ rows, total }: ReturnType<typeof searchSamples>, query: Filters) {
+function legacy({ rows, total }: ReturnType<typeof searchPeople>, query: Filters) {
   return {
     breadcrumbs: [], partial_results_only: false, disable_eu_prospecting: false, partial_results_limit: 10000,
     pagination: { page: query.page, per_page: query.per_page, total_entries: total, total_pages: Math.ceil(total / query.per_page) },
@@ -101,46 +87,44 @@ function legacy({ rows, total }: ReturnType<typeof searchSamples>, query: Filter
   };
 }
 
-const organizations = [
-  { id: "5f0000000000000000000001", name: "Orbit Tools", domain: "orbit.example", city: "San Francisco", state: "California",
-    industry: "computer software", employees: 42, founded: 2019 },
-  { id: "5f0000000000000000000002", name: "Pine Labs", domain: "pine.example", city: "Boston", state: "Massachusetts",
-    industry: "marketing & advertising", employees: 18, founded: 2016 },
-] as const;
-
-function companyResults(query: Effect.Success<ReturnType<typeof readCompanyFilters>>) {
-  const matches = (value: string, terms: readonly string[]) => terms.some(term => value.toLowerCase().includes(term.toLowerCase()));
-  const rows = organizations.filter(row => {
+function companyResults(market: Market, query: Effect.Success<ReturnType<typeof readCompanyFilters>>) {
+  const { page, per_page, lookalike_organization_ids: models } = query;
+  const known = market.companies();
+  const seeds = known.filter(row => models?.includes(row.id));
+  const likenessOf = (row: Company) => seeds.includes(row) ? 0 : Math.max(0, ...seeds.map(model => likeness(row, model)));
+  const rows = known.filter(row => {
     const keywords = row.name + " " + row.industry;
-    const location = row.city + ", " + row.state + ", United States";
-    return (!query.q_organization_name || matches(row.name, [query.q_organization_name])) &&
-      (!query.q_organization_keyword_tags || matches(keywords, query.q_organization_keyword_tags)) &&
-      !matches(keywords, query.q_not_organization_keyword_tags ?? []) &&
-      (!query.organization_locations || matches(location, query.organization_locations)) &&
-      !matches(location, query.organization_not_locations ?? []) &&
+    const location = whereOf(row);
+    const { q_organization_name: name } = query;
+    return (!name || row.name.toLowerCase().includes(name.toLowerCase())) &&
+      (!query.q_organization_keyword_tags || query.q_organization_keyword_tags.some(term => hasWords(keywords, term))) &&
+      !query.q_not_organization_keyword_tags?.some(term => hasWords(keywords, term)) &&
+      (!query.organization_locations || query.organization_locations.some(term => hasPhrase(location, term))) &&
+      !query.organization_not_locations?.some(term => hasPhrase(location, term)) &&
       (!query.organization_industries || query.organization_industries.includes(row.industry)) &&
-      (!query.q_organization_domains_list || query.q_organization_domains_list.some(value => value.toLowerCase() === row.domain)) &&
+      (!query.q_organization_domains_list || query.q_organization_domains_list.some(value => same(value, row.domain))) &&
+      (!query.organization_latest_funding_stage_cd || query.organization_latest_funding_stage_cd.some(code => code === fundingOf(row)?.[0])) &&
+      (!models || likenessOf(row) >= 3) &&
       (!query.organization_num_employees_ranges || query.organization_num_employees_ranges.some(range => {
         const [low, high] = range.split(",").map(Number);
         return low <= row.employees && row.employees <= high;
       }));
   });
-  const { page, per_page } = query;
+  if (models) rows.sort((a, b) => likenessOf(b) - likenessOf(a));
   const start = (page - 1) * per_page;
   const selected = rows.slice(start, start + per_page);
   return {
     breadcrumbs: [], partial_results_only: false, has_join: false, disable_eu_prospecting: false, partial_results_limit: 10000,
     pagination: { page, per_page, total_entries: rows.length, total_pages: Math.ceil(rows.length / per_page) },
     accounts: [], organizations: selected.map(row => ({
-      ...organizationView(row.domain), sanitized_phone: null, show_intent: false, has_intent_signal_account: false, intent_signal_account: null,
+      ...organizationView(row), latest_funding_stage: fundingOf(row)?.[1] ?? null,
+      sanitized_phone: null, show_intent: false, has_intent_signal_account: false, intent_signal_account: null,
     })),
     model_ids: selected.map(row => row.id), num_fetch_result: null, derived_params: null,
   };
 }
 
-function organizationView(domain: string) {
-  const row = organizations.find(item => item.domain === domain);
-  if (!row) return undefined;
+function organizationView(row: Company) {
   const slug = row.name.toLowerCase().replace(/\s+/g, "-");
   return {
     id: row.id, name: row.name, website_url: "http://www." + row.domain, blog_url: null, angellist_url: null,
@@ -148,45 +132,24 @@ function organizationView(domain: string) {
     languages: [], alexa_ranking: null, phone: null, linkedin_uid: null, founded_year: row.founded,
     publicly_traded_symbol: null, publicly_traded_exchange: null, logo_url: null, crunchbase_url: null,
     primary_domain: row.domain, industry: row.industry, keywords: [], estimated_num_employees: row.employees,
-    industries: [row.industry], secondary_industries: [], raw_address: row.city + ", " + row.state + ", United States",
-    street_address: "", city: row.city, state: row.state, postal_code: null, country: "United States",
+    industries: [row.industry], secondary_industries: [], raw_address: whereOf(row),
+    street_address: "", city: row.city, state: row.state, postal_code: null, country: row.country,
     owned_by_organization_id: null, short_description: null, suborganizations: [], num_suborganizations: 0,
     annual_revenue_printed: null, annual_revenue: null, technology_names: [], current_technologies: [],
   };
 }
 
-const profile = (url: string) => url.toLowerCase().replace(/^https?:\/\//, "").replace(/^(?:[a-z]{2,3}\.)?linkedin\.com/, "").replace(/\/+$/, "");
-const linkedinOf = (row: (typeof samples)[number]) => "http://www.linkedin.com/in/fixture-" + row.first_name.toLowerCase();
-const same = (value: string | undefined, actual: string) => value === undefined || value.toLowerCase() === actual.toLowerCase();
-const like = (value: string | undefined, actual: string) => value === undefined || (value.includes("*")
-  ? actual.toLowerCase().startsWith(value.replace(/\*+$/, "").toLowerCase()) : same(value, actual));
-
-function findPerson(detail: MatchDetail) {
-  const { id, email, hashed_email, linkedin_url, first_name, last_name, name, organization_name, domain } = detail;
-  const hashes = (row: (typeof samples)[number]) => (["md5", "sha256"] as const).map(kind => digest(kind, row.email.toLowerCase()));
-  const strong = [
-    id && samples.find(row => row.id === id),
-    email && samples.find(row => same(email, row.email)),
-    hashed_email && samples.find(row => hashes(row).includes(hashed_email.toLowerCase())),
-    linkedin_url && samples.find(row => profile(linkedinOf(row)) === profile(linkedin_url)),
-  ].find(row => row);
-  if (strong) return strong;
-  const named = name !== undefined || (first_name !== undefined && last_name !== undefined);
-  if (!named || !(organization_name || domain)) return undefined;
-  return samples.find(row => like(first_name, row.first_name) && like(last_name, row.last_name) &&
-    same(name, row.first_name + " " + row.last_name) && same(organization_name, row.company) && same(domain, row.domain));
-}
-
-function personView(row: (typeof samples)[number], personal: boolean) {
-  const organization = organizationView(row.domain);
+function personView(row: Row, personal: boolean) {
+  const { person, company, first, last, email, country } = row;
+  const { title, seniority, city, handles, reportedEmailState } = person;
   return {
-    id: row.id, first_name: row.first_name, last_name: row.last_name, name: row.first_name + " " + row.last_name,
-    linkedin_url: linkedinOf(row), title: row.title,
-    email_status: row.email_status, photo_url: null, twitter_url: null, facebook_url: null, extrapolated_email_confidence: null,
-    headline: row.title + " at " + row.company, email: row.email, organization_id: organization?.id ?? null,
-    match_confidence: "high", employment_history: [], state: null, city: row.location, country: "United States",
-    organization: organization ?? { name: row.company, primary_domain: row.domain },
-    departments: [], subdepartments: [], seniority: row.seniority, functions: [],
+    id: person.id, first_name: first, last_name: last, name: person.name, linkedin_url: linkedinOf(person), title,
+    email_status: reportedEmailState, photo_url: null, twitter_url: handles.x === undefined ? null : "https://twitter.com/" + handles.x,
+    facebook_url: handles.facebook === undefined ? null : "https://www.facebook.com/" + handles.facebook,
+    extrapolated_email_confidence: reportedEmailState === "extrapolated" ? 0.6 : null,
+    headline: title + " at " + company.name, email, organization_id: company.id,
+    match_confidence: "high", employment_history: [], state: null, city, country, organization: organizationView(company),
+    departments: [], subdepartments: [], seniority, functions: [],
     ...(personal ? { personal_emails: [] } : {}),
   };
 }
@@ -237,22 +200,23 @@ effect function readMatch(values: Record<string, unknown>, bulk: boolean) {
 }
 
 type Receipt = { request_id_str: string; id: string | null; credits: number };
-type EmulatorState = { searches: number; matches: number; credits: number; receipts: Receipt[]; timeout: boolean };
+type EmulatorState = { searches: number; matches: number; credits: number; receipts: Receipt[]; timeout: boolean; run: number };
 type Context = { getState(): EmulatorState };
 type ApolloRequest = WireRequest & { method: string; pathname: string };
 type Reply = { status: number; body: unknown } | undefined;
 const reply = (status: number, body: unknown): Reply => ({ status, body });
 
-function lookup(state: EmulatorState, request_id_str: string, detail: MatchDetail, personal: boolean) {
-  const row = findPerson(detail);
+function lookup(rows: readonly Row[], state: EmulatorState, request_id_str: string, detail: MatchDetail, personal: boolean) {
+  const row = findStrong(rows, detail) ?? findNamed(rows, detail);
   const credits = row ? 1 : 0;
   state.credits += credits;
-  state.receipts.push({ request_id_str, id: row?.id ?? null, credits });
+  state.receipts.push({ request_id_str, id: row?.person.id ?? null, credits });
   return row ? personView(row, personal) : null;
 }
 
 // spec/index.md, "Story: Enter a simulation"
-effect function route(req: ApolloRequest, localPort: number | undefined, ctx: Context): Reply!! {
+// spec/index.md, "Story: Rehearse a market"
+effect function route(market: Market, req: ApolloRequest, localPort: number | undefined, ctx: Context): Reply!! {
   if (req.method === "GET" && req.pathname === "/health") return reply(200, { service: "apollo" });
   const health = req.pathname === "/api/v1/auth/health";
   const account = req.pathname === "/api/v1/users/api_profile";
@@ -289,12 +253,12 @@ effect function route(req: ApolloRequest, localPort: number | undefined, ctx: Co
     if (!query) return reply(422, { error: "Invalid parameters" });
     state.searches++;
     state.credits++;
-    return reply(200, companyResults(query));
+    return reply(200, companyResults(market, query));
   }
   if (req.pathname === searchPath || req.pathname === legacySearchPath) {
     const query = readFilters(searchParams(values)) catch () => undefined;
     if (!query) return reply(422, { error: "Invalid parameters" });
-    const found = searchSamples(query);
+    const found = searchPeople(market, query);
     state.searches++;
     return reply(200, req.pathname === searchPath ? obfuscated(found) : legacy(found, query));
   }
@@ -305,9 +269,10 @@ effect function route(req: ApolloRequest, localPort: number | undefined, ctx: Co
         "Include a company name, domain, website URL, or LinkedIn URL to find a match."));
     }
     if (!S.is(domainSchema)(domain) || Object.keys(rest).length) return reply(422, { error: "Invalid parameters" });
-    const organization = organizationView(domain.toLowerCase().replace(/^www\./, ""));
-    if (organization) state.credits++;
-    return reply(200, organization ? { organization } : {});
+    const wanted = domain.toLowerCase().replace(/^www\./, "");
+    const company = market.companies().find(row => row.domain === wanted);
+    if (company) state.credits++;
+    return reply(200, company ? { organization: { ...organizationView(company), latest_funding_stage: fundingOf(company)?.[1] ?? null } } : {});
   }
   if (state.receipts.length >= 10_000) return reply(429, { error: "Reset the test service" });
   const bulk = req.pathname === bulkMatchPath;
@@ -318,7 +283,8 @@ effect function route(req: ApolloRequest, localPort: number | undefined, ctx: Co
   }
   if ("status" in match) return reply(match.status, match.body);
   const request_id_str = "sim-" + String(++state.matches);
-  const people = match.details.map(detail => lookup(state, request_id_str, detail, match.personal));
+  const rows = rowsOf(market);
+  const people = match.details.map(detail => lookup(rows, state, request_id_str, detail, match.personal));
   if (bulk) {
     const found = people.filter(person => person !== null);
     return reply(200, {
@@ -334,12 +300,16 @@ effect function route(req: ApolloRequest, localPort: number | undefined, ctx: Co
   return reply(200, { person: people[0], request_id_str });
 }
 
-export async function startApolloEmulator(port = 0): Promise<{ origin: string; close: () => Promise<void> }> {
+export async function startApolloEmulator(port = 0, market: Market = createMarket(defaultScenario)): Promise<{ origin: string; market: Market; close: () => Promise<void> }> {
   if (port !== 0 && (!Number.isSafeInteger(port) || port < 1024 || port > 65535)) throw new Error("Invalid Apollo emulator port.");
+  const fresh = (): EmulatorState => ({ searches: 0, matches: 0, credits: 0, receipts: [], timeout: false, run: market.runs() });
+  const renew = (ctx: Context & { setState: (state: EmulatorState) => void }) => { if (ctx.getState().run !== market.runs()) ctx.setState(fresh()); };
   const server = await createFixtureServer<EmulatorState>({
     options: { host: "127.0.0.1", port, maxBodyBytes: 256 * 1024, maxRequestLog: 1 },
-    createInitial: () => ({ searches: 0, matches: 0, credits: 0, receipts: [], timeout: false }),
+    createInitial: fresh,
+    serializeState: ({ searches, matches, credits, receipts, timeout }) => ({ searches, matches, credits, receipts, timeout }),
     onControl(req, res, ctx) {
+      renew(ctx);
       if (req.method !== "POST" || req.pathname !== "/__control/timeout" || req.headers.origin) return false;
       ctx.getState().timeout = true;
       sendJson(res, 200, { ok: true });
@@ -347,9 +317,10 @@ export async function startApolloEmulator(port = 0): Promise<{ origin: string; c
     },
     onRequest(req, res, ctx) {
       ctx.requests.clear();
-      const answer = callSync(runSync, route(req, res.socket?.localPort, ctx));
+      renew(ctx);
+      const answer = callSync(runSync, route(market, req, res.socket?.localPort, ctx));
       if (answer) sendJson(res, answer.status, answer.body);
     },
   });
-  return { origin: server.origin, close: () => server.stop() };
+  return { origin: server.origin, market, close: () => server.stop() };
 }

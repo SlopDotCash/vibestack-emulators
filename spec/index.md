@@ -334,3 +334,140 @@ A second review of a scheduled bill or a job already applied to is refused.
 pure def committed(s: Session, refId: str): bool =
   s.history.some(e => e.kind == "checkout" and e.target == refId)
 ```
+
+## Story: Rehearse a market
+
+> I rehearse outreach against one invented market of companies and people. I
+> follow, connect, message, email, call and book, and only I move the clock.
+> As it moves, deliveries, replies, bounces, delay notices, away notes,
+> accepted invitations, follow-backs, referrals and bookings arrive in order.
+> Each breach of good outreach is named with its account, person and time. The
+> same seed repeats a run; another seed brings other people and other outcomes.
+
+### Nobody replies before delivery
+
+A person can answer a message only after it reaches them.
+
+```quint
+type Standing = { delivered: bool, stopped: bool, bounced: bool }
+type MailFact = Delivered | Stopped | HardBounced | SpamReported
+pure val unreached: Standing = { delivered: false, stopped: false, bounced: false }
+pure def mayReply(s: Standing): bool = s.delivered and not(s.stopped) and not(s.bounced)
+pure def withFact(s: Standing, fact: MailFact): Standing =
+  { delivered: s.delivered or fact == Delivered, stopped: s.stopped or fact == Stopped or fact == SpamReported,
+    bounced: s.bounced or fact == HardBounced }
+pure def lawNoReplyBeforeDelivery(stopped: bool, bounced: bool): bool =
+  not(mayReply({ delivered: false, stopped: stopped, bounced: bounced }))
+```
+
+### Nobody replies after STOP
+
+One STOP covers every account and every channel, and nothing undoes it. A
+person who reports spam falls silent in the same way.
+
+```quint
+pure def lawStopIsFinal(delivered: bool, bounced: bool, fact: MailFact): bool =
+  not(mayReply(withFact({ delivered: delivered, stopped: true, bounced: bounced }, fact)))
+```
+
+### A hard bounce never replies
+
+An address that its server refuses reaches nobody. A full mailbox first
+returns a delay notice. Each retry then delivers the message, and the last
+one to fail is a hard bounce in the same thread.
+
+```quint
+pure val retryHours = List(4, 20, 44)
+pure def lawHardBounceIsFinal(delivered: bool, stopped: bool, fact: MailFact): bool =
+  not(mayReply(withFact({ delivered: delivered, stopped: stopped, bounced: true }, fact)))
+```
+
+### The same seed gives the same outcome
+
+Each outcome is a draw from 0 to 999 against a chance in thousandths. The draw
+depends only on the seed, the person, the channel and the touch number. The
+chance rises when the copy names the person's work or an earlier invitation or
+follow was accepted. It falls outside working hours and with the sender's
+reputation, which each hard bounce and spam report lowers. Below 40 the
+message lands in the spam folder and nobody reads it.
+
+```quint
+pure val spamFolderBelow = 40
+pure val markValues = Set(0, 1, 46336, 46337, 2147483646)
+pure val baseValues = Set(-1, 0, 1, 350, 800, 1000)
+pure val reputationValues = Set(0, 39, 40, 100)
+pure def bounded(value: int, low: int, high: int): int =
+  if (value < low) low else if (value > high) high else value
+pure def mix(mark: int, part: int): int = (mark * 48271 + part) % 2147483647
+pure def draw(mark: int): int = {
+  val low = mark % 46337
+  bounded((low * low + mark / 46337) % 1000, 0, 999)
+}
+pure def replyChance(base: int, relevant: bool, warm: bool, working: bool, reputation: int): int = {
+  val start = bounded(base, 0, 1000)
+  val copy = if (relevant) start * 5 / 4 else start / 2
+  val known = if (warm) copy * 5 / 4 else copy
+  val timed = if (working) known else known * 3 / 4
+  if (reputation < spamFolderBelow) 0 else bounded(timed, 0, 1000)
+}
+pure def happens(mark: int, chance: int): bool = draw(mark) < chance
+pure def reputationAfter(reputation: int, fact: MailFact): int =
+  bounded(reputation + (if (fact == HardBounced) -5 else if (fact == SpamReported) -20 else if (fact == Delivered) 1 else 0), 0, 100)
+pure def lawDrawIsBounded(mark: int): bool = draw(mark) >= 0 and draw(mark) < 1000
+pure def lawChanceIsBounded(base: int, relevant: bool, warm: bool, working: bool, reputation: int): bool =
+  replyChance(base, relevant, warm, working, reputation) >= 0 and replyChance(base, relevant, warm, working, reputation) <= 1000
+pure def lawWarmthNeverHurts(base: int, relevant: bool, working: bool, reputation: int): bool =
+  replyChance(base, relevant, true, working, reputation) >= replyChance(base, relevant, false, working, reputation)
+```
+
+### One account never sees another's mail
+
+An account reads the answers to its own messages and the mail it already had.
+
+```quint
+pure def seesMail(owner: str, reader: str): bool = owner == reader
+pure def lawMailHasOneReader(owner: str, first: str, second: str): bool =
+  (seesMail(owner, first) and seesMail(owner, second)) implies first == second
+```
+
+### A repeated invitation while one is pending is refused
+
+A declined or withdrawn invitation can be sent again after 21 days. An account
+sends at most 100 invitations in a week.
+
+```quint
+type Invitation = Uninvited | Invited | Connected | Declined | Withdrawn
+pure val weeklyInvites = 100
+pure val inviteCooldownDays = 21
+pure val daysSinceValues = Set(0, 20, 21)
+pure val sentThisWeekValues = Set(0, 99, 100)
+pure def mayInvite(i: Invitation, daysSince: int, sentThisWeek: int): bool =
+  sentThisWeek < weeklyInvites and (i == Uninvited or ((i == Declined or i == Withdrawn) and daysSince >= inviteCooldownDays))
+pure def lawPendingInvitationIsRefused(daysSince: int, sentThisWeek: int): bool =
+  not(mayInvite(Invited, daysSince, sentThisWeek))
+```
+
+### People answer while awake and expect mail in working hours
+
+A person's local time decides both. They answer from 08:00 to 21:00; only an
+automatic away note arrives at any hour. An unprompted message belongs on a
+weekday from 08:00 to 18:00.
+
+```quint
+pure val hourValues = Set(0, 7, 8, 17, 18, 20, 21, 23)
+pure def isWaking(hour: int): bool = hour >= 8 and hour < 21
+pure def isWorkingTime(weekday: int, hour: int): bool = weekday >= 1 and weekday <= 5 and hour >= 8 and hour < 18
+pure def lawWorkIsAwake(weekday: int, hour: int): bool = isWorkingTime(weekday, hour) implies isWaking(hour)
+```
+
+### A second person at a company waits 48 hours, and an account sends at most 50 emails a day
+
+A colleague whom the first person named may be written to at once. A breach
+is recorded and the message still leaves, as a mail provider would let it.
+
+```quint
+pure val companyGapHours = 48
+pure val dailySends = 50
+pure def crowdsCompany(hoursSince: int, referred: bool): bool = hoursSince < companyGapHours and not(referred)
+pure def passesSendCap(sentToday: int): bool = sentToday < dailySends
+```

@@ -1,5 +1,6 @@
 import { ADULT_AGE, hash32, Rng } from "../primitives.ts";
 import { jsonResponse, numField, parseJsonBody, strField, type ServiceContext } from "../http-helpers.ts";
+import { dispatchInboundMail, recordInboundMail } from "./inbound-mail.ts";
 import { buildSeedPersonas } from "../seeds/personas.ts";
 import type { SeedCity } from "../seeds/types.ts";
 import type {
@@ -77,6 +78,7 @@ const CITIZEN_TRIGGER_ACTIONS = [
   "dtmf_confirm",
   "sms_opt_in",
   "convert",
+  "deliver_retry",
 ] as const;
 
 export type CitizenTriggerAction = (typeof CITIZEN_TRIGGER_ACTIONS)[number];
@@ -97,6 +99,9 @@ export interface CitizenScheduledAction {
   loveApp?: "hinge" | "bumble" | "tinder" | "bumble-bff";
   emailProvider?: EmailMessageRecord["provider"];
   emailId?: string;
+  threadId?: string;
+  references?: readonly string[];
+  account?: string;
   executed: boolean;
 }
 
@@ -872,38 +877,6 @@ function recordGmailRow(
   return full;
 }
 
-function recordInboundAgentMail(
-  ctx: ServiceContext,
-  from: string,
-  to: string,
-  subject: string,
-  text: string,
-  opts: { autoReply?: boolean; headers?: Record<string, string>; inReplyTo?: string } = {},
-): EmailMessageRecord {
-  const nowMs = ctx.registry.clock.now();
-  const id = ctx.registry.nextId(ctx.state, "am_in");
-  const inboxId = to.includes("@") ? to.split("@")[0]! : "inbox";
-  const rec: EmailMessageRecord = {
-    id,
-    provider: "agentmail",
-    from,
-    to: [to],
-    subject,
-    text,
-    inboxId,
-    status: "delivered",
-    direction: "inbound",
-    ...(opts.autoReply ? { autoReply: true } : {}),
-    ...(opts.headers ? { headers: opts.headers } : {}),
-    ...(opts.inReplyTo ? { inReplyTo: opts.inReplyTo } : {}),
-    opened: false,
-    clicked: false,
-    createdAtMs: nowMs,
-  };
-  ctx.state.emailMessages.set(id, rec);
-  return rec;
-}
-
 function getOrCreateSocialAccount(ctx: ServiceContext, platform: SocialPlatform, handle: string): SocialAccountState {
   const norm = handle.trim().replace(/^@/, "").toLowerCase() || "ntwrk_official";
   const key = `${platform}:${norm}`;
@@ -1037,6 +1010,9 @@ export interface CitizenTouchInput {
   loveApp?: "hinge" | "bumble" | "tinder" | "bumble-bff";
   emailProvider?: EmailMessageRecord["provider"];
   emailId?: string;
+  threadId?: string;
+  references?: readonly string[];
+  account?: string;
 }
 
 export interface CitizenTouchResult {
@@ -1100,6 +1076,9 @@ export function onCitizenOutboundTouch(
       loveApp: input.loveApp,
       emailProvider: input.emailProvider,
       emailId: input.emailId,
+      threadId: input.threadId,
+      references: input.references,
+      account: input.account,
       executed: false,
       ...extra,
     });
@@ -1120,9 +1099,6 @@ export function onCitizenOutboundTouch(
   if (arch === "hard_bounce_invalid") {
     if (input.surface === "email" || input.surface === "gmail" || input.surface === "work_email") {
       citizen.state.bounced = true;
-      if (input.surface === "gmail") {
-        scheduledActionIds.push(schedule("bounce_hard", 0));
-      }
       return {
         citizenId: citizen.citizenId,
         archetype: arch,
@@ -1140,9 +1116,7 @@ export function onCitizenOutboundTouch(
     if (input.surface === "email" || input.surface === "gmail" || input.surface === "work_email") {
       if (citizen.state.softBounceCount === 0) {
         citizen.state.softBounceCount += 1;
-        if (input.surface === "gmail") {
-          scheduledActionIds.push(schedule("bounce_soft", 0));
-        }
+        if (input.surface !== "work_email") scheduledActionIds.push(schedule("deliver_retry", 4 * HOUR_MS));
         return {
           citizenId: citizen.citizenId,
           archetype: arch,
@@ -1365,6 +1339,13 @@ export function onCitizenOutboundTouch(
   };
 }
 
+const EMAIL_EVENT_NAMES: Readonly<Record<string, { readonly postmark: string; readonly sendgrid: string }>> = {
+  "email.delivered": { postmark: "Delivery", sendgrid: "delivered" },
+  "email.bounced": { postmark: "Bounce", sendgrid: "bounce" },
+  "email.delivery_delayed": { postmark: "Bounce", sendgrid: "deferred" },
+  "email.complained": { postmark: "SpamComplaint", sendgrid: "spamreport" },
+};
+
 async function dispatchEmailWebhook(
   ctx: ServiceContext,
   provider: EmailMessageRecord["provider"],
@@ -1376,14 +1357,12 @@ async function dispatchEmailWebhook(
     subject: string;
     text?: string;
     bounceType?: "hard" | "soft";
-    headers?: Record<string, string>;
-    autoReply?: boolean;
-    citizenId: string;
   },
 ): Promise<string[]> {
   const nowMs = ctx.registry.clock.now();
   const hookService: WebhookSubscription["service"] =
     provider === "sendgrid" || provider === "postmark" ? provider : "resend";
+  const names = EMAIL_EVENT_NAMES[eventType];
   const body =
     hookService === "resend"
       ? {
@@ -1394,32 +1373,35 @@ async function dispatchEmailWebhook(
             from: payload.from,
             to: payload.to,
             subject: payload.subject,
-            ...(payload.text ? { text: payload.text } : {}),
-            ...(payload.bounceType ? { bounce_type: payload.bounceType } : {}),
-            ...(payload.headers ? { headers: payload.headers } : {}),
-            ...(payload.autoReply ? { auto_reply: true } : {}),
-            citizen_id: payload.citizenId,
+            ...(payload.bounceType
+              ? {
+                  bounce: {
+                    type: payload.bounceType === "soft" ? "Transient" : "Permanent",
+                    subType: payload.bounceType === "soft" ? "MailboxFull" : "General",
+                    message: payload.text ?? "",
+                  },
+                  bounce_type: payload.bounceType,
+                }
+              : {}),
           },
         }
       : hookService === "postmark"
         ? {
-            RecordType: eventType.replace("email.", ""),
+            RecordType: names?.postmark,
             MessageID: payload.emailId,
             From: payload.from,
             Recipient: payload.to[0] ?? "",
             Subject: payload.subject,
-            TextBody: payload.text ?? "",
-            ...(payload.bounceType ? { Type: payload.bounceType === "soft" ? "SoftBounce" : "HardBounce" } : {}),
+            ...(payload.bounceType ? { Type: payload.bounceType === "soft" ? "SoftBounce" : "HardBounce", Details: payload.text ?? "" } : {}),
             ReceivedAt: new Date(nowMs).toISOString(),
           }
         : [
             {
-              event: eventType.replace("email.", ""),
+              event: names?.sendgrid,
               sg_message_id: payload.emailId,
               email: payload.to[0] ?? payload.from,
               timestamp: Math.floor(nowMs / 1000),
-              ...(payload.text ? { text: payload.text } : {}),
-              ...(payload.bounceType ? { type: payload.bounceType === "soft" ? "deferred" : "bounce" } : {}),
+              ...(payload.text ? { reason: payload.text } : {}),
             },
           ];
   const deliveries = await ctx.webhooks.dispatch(ctx.state, hookService, eventType, body);
@@ -1450,6 +1432,9 @@ export async function triggerCitizenEvent(
     callSid?: string;
     emailProvider?: EmailMessageRecord["provider"];
     emailId?: string;
+    threadId?: string;
+    references?: readonly string[];
+    account?: string;
     digits?: string;
   },
 ): Promise<TriggerCitizenResult | null> {
@@ -1465,6 +1450,12 @@ export async function triggerCitizenEvent(
   const subject = input.subject ?? "Quick intro";
   const emailProvider = input.emailProvider ?? "resend";
   const detail: Record<string, unknown> = { surface };
+  const account = input.account ?? senderEmail;
+  const threading = {
+    threadId: input.threadId ?? ctx.registry.nextId(ctx.state, "thr"),
+    account,
+    ...(input.references?.length ? { inReplyTo: input.references.at(-1), references: [...input.references] } : {}),
+  };
 
   const resolveInvitation = () => {
     if (input.invitationId) return ctx.state.linkedinInvitations.get(input.invitationId);
@@ -1737,42 +1728,37 @@ export async function triggerCitizenEvent(
                   ? "objection"
                   : "reply";
 
+        const received = recordInboundMail(ctx, {
+          provider: emailProvider === "smtp" || !input.emailProvider ? "agentmail" : emailProvider,
+          fromEmail: citizen.identities.email,
+          fromName: citizen.name,
+          to: senderEmail,
+          subject: replySubject,
+          text: replyText,
+          inboxId: senderEmail.split("@")[0] || "inbox",
+          autoReply: isOoo,
+          ...(headers ? { headers } : {}),
+          ...(input.emailId ? { sentId: input.emailId } : {}),
+          threadId: threading.threadId,
+          ...(input.references ? { references: input.references } : {}),
+        });
         recordGmailRow(ctx, {
           bucket: "inbox",
           fromEmail: citizen.identities.email,
           fromName: citizen.name,
           subject: replySubject,
           snippet: replyText,
-          threadId: ctx.registry.nextId(ctx.state, "thr"),
           kind,
-        });
-        const inRec = recordInboundAgentMail(ctx, citizen.identities.email, senderEmail, replySubject, replyText, {
-          autoReply: isOoo,
-          headers,
-          inReplyTo: input.emailId,
+          ...threading,
+          ...(received.messageId ? { messageId: received.messageId } : {}),
         });
 
-        const evType =
-          input.action === "reply_stop"
-            ? "email.unsubscribed"
-            : isOoo
-              ? "email.ooo"
-              : "email.replied";
         if (input.action === "reply_stop") {
           const dom = getOrCreateEmailDomain(ctx, senderEmail);
           dom.unsubscribeCount += 1;
           recomputeEmailReputation(dom);
         }
-        const ids = await dispatchEmailWebhook(ctx, emailProvider, evType, {
-          emailId: inRec.id,
-          from: citizen.identities.email,
-          to: [senderEmail],
-          subject: replySubject,
-          text: replyText,
-          headers,
-          autoReply: isOoo,
-          citizenId: citizen.citizenId,
-        });
+        const ids = (await dispatchInboundMail(ctx, received)).map((d) => d.deliveryId);
         webhookIds.push(...ids);
       }
       break;
@@ -1802,7 +1788,7 @@ export async function triggerCitizenEvent(
         fromName: "Mail Delivery Subsystem",
         subject: bounceType === "hard" ? "Delivery Status Notification (Failure)" : "Delivery Status Notification (Delay)",
         snippet,
-        threadId: ctx.registry.nextId(ctx.state, "thr"),
+        ...threading,
         bouncedRecipient: citizen.identities.email,
         kind: bounceType === "hard" ? "bounce" : "soft_bounce",
       });
@@ -1813,10 +1799,48 @@ export async function triggerCitizenEvent(
         subject,
         text: snippet,
         bounceType,
-        citizenId: citizen.citizenId,
       });
       webhookIds.push(...ids);
       detail.bounceType = bounceType;
+      break;
+    }
+
+    case "deliver_retry": {
+      const sent = input.emailId ? ctx.state.emailMessages.get(input.emailId) : undefined;
+      if (sent) {
+        sent.status = "delivered";
+        delete sent.bounceType;
+      }
+      getOrCreateEmailDomain(ctx, senderEmail).deliveredCount += 1;
+      const ids = await dispatchEmailWebhook(ctx, emailProvider, "email.delivered", {
+        emailId: input.emailId ?? ctx.registry.nextId(ctx.state, "em_dlv"),
+        from: senderEmail,
+        to: [citizen.identities.email],
+        subject,
+      });
+      webhookIds.push(...ids);
+      const answering = citizen.state.scheduledActions.some((a) => a.action === "reply_positive" && !a.executed);
+      if (citizen.state.repliesSent > 0 || answering) break;
+      const followUps: Array<[CitizenTriggerAction, number]> = [["reply_positive", 2 * HOUR_MS]];
+      if (input.slug) followUps.push(["click_dub", 3 * HOUR_MS]);
+      for (const [action, delayMs] of followUps) {
+        citizen.state.scheduledActions.push({
+          id: ctx.registry.nextId(ctx.state, "cact"),
+          dueAtMs: nowMs + delayMs,
+          action,
+          surface,
+          senderHandle,
+          senderEmail,
+          subject,
+          dubSlug: input.slug,
+          emailProvider: input.emailProvider,
+          emailId: input.emailId,
+          threadId: input.threadId,
+          references: input.references,
+          account: input.account,
+          executed: false,
+        });
+      }
       break;
     }
 
@@ -1869,8 +1893,6 @@ export async function triggerCitizenEvent(
           from: senderEmail,
           to: [citizen.identities.email],
           subject,
-          text: "Marked as spam by recipient.",
-          citizenId: citizen.citizenId,
         });
         webhookIds.push(...ids);
         detail.domainReputation = dom.reputationScore;
@@ -1986,54 +2008,49 @@ export async function triggerCitizenEvent(
   };
 }
 
-export async function tickCitizens(
-  ctx: ServiceContext,
-  opts: { advanceMs?: number; nowMs?: number } = {},
-): Promise<{
-  nowMs: number;
-  executedCount: number;
-  executed: Array<{ citizenId: string; actionId: string; action: CitizenTriggerAction; webhookIds: string[] }>;
-}> {
-  if (typeof opts.nowMs === "number" && Number.isFinite(opts.nowMs)) {
-    ctx.registry.clock.set(opts.nowMs);
-  } else if (typeof opts.advanceMs === "number" && Number.isFinite(opts.advanceMs) && opts.advanceMs > 0) {
-    ctx.registry.clock.advance(opts.advanceMs);
-  }
-  const nowMs = ctx.registry.clock.now();
-  const reg = getCitizensRegistry(ctx.state);
-  const executed: Array<{ citizenId: string; actionId: string; action: CitizenTriggerAction; webhookIds: string[] }> = [];
+export interface ExecutedCitizenAction {
+  citizenId: string;
+  actionId: string;
+  action: CitizenTriggerAction;
+  webhookIds: string[];
+}
 
-  for (const citizen of reg.citizens.values()) {
+function nextCitizenAction(state: MockSessionState): { citizen: ExternalCitizen; act: CitizenScheduledAction } | undefined {
+  let next: { citizen: ExternalCitizen; act: CitizenScheduledAction } | undefined;
+  for (const citizen of getCitizensRegistry(state).citizens.values()) {
     for (const act of citizen.state.scheduledActions) {
-      if (act.executed || act.dueAtMs > nowMs) continue;
-      act.executed = true;
-      const res = await triggerCitizenEvent(ctx, citizen.citizenId, {
-        action: act.action,
-        surface: act.surface,
-        text: act.text,
-        slug: act.dubSlug,
-        senderHandle: act.senderHandle,
-        senderEmail: act.senderEmail,
-        subject: act.subject,
-        invitationId: act.invitationId,
-        callSid: act.callSid,
-        emailProvider: act.emailProvider,
-        emailId: act.emailId,
-      });
-      executed.push({
-        citizenId: citizen.citizenId,
-        actionId: act.id,
-        action: act.action,
-        webhookIds: res?.webhookIds ?? [],
-      });
+      if (!act.executed && (!next || act.dueAtMs < next.act.dueAtMs)) next = { citizen, act };
     }
   }
+  return next;
+}
 
-  return {
-    nowMs,
-    executedCount: executed.length,
-    executed,
-  };
+export function nextCitizenActionDueAt(state: MockSessionState): number | undefined {
+  return nextCitizenAction(state)?.act.dueAtMs;
+}
+
+export async function runNextCitizenAction(ctx: ServiceContext): Promise<ExecutedCitizenAction | undefined> {
+  const next = nextCitizenAction(ctx.state);
+  if (!next) return undefined;
+  const { citizen, act } = next;
+  act.executed = true;
+  const res = await triggerCitizenEvent(ctx, citizen.citizenId, {
+    action: act.action,
+    surface: act.surface,
+    text: act.text,
+    slug: act.dubSlug,
+    senderHandle: act.senderHandle,
+    senderEmail: act.senderEmail,
+    subject: act.subject,
+    invitationId: act.invitationId,
+    callSid: act.callSid,
+    emailProvider: act.emailProvider,
+    emailId: act.emailId,
+    threadId: act.threadId,
+    references: act.references,
+    account: act.account,
+  });
+  return { citizenId: citizen.citizenId, actionId: act.id, action: act.action, webhookIds: res?.webhookIds ?? [] };
 }
 
 export function summarizeCitizensState(state: MockSessionState): Record<string, unknown> {
@@ -2078,7 +2095,8 @@ export async function handleCitizensControlRequest(
   ctx: ServiceContext,
   req: Request,
   url: URL,
-  preparsedBody?: Record<string, unknown>,
+  preparsedBody: Record<string, unknown> | undefined,
+  tick: (opts: { advanceMs?: number; nowMs?: number }) => Promise<object>,
 ): Promise<Response | null> {
   const path = url.pathname.replace(/\/+$/, "") || "/";
   if (!path.startsWith("/__control/citizens") && !path.startsWith("/_mock/citizens")) {
@@ -2126,7 +2144,7 @@ export async function handleCitizensControlRequest(
     const advanceMs = typeof body.advanceMs === "number" ? body.advanceMs : undefined;
     const advanceHours = typeof body.hours === "number" ? body.hours * HOUR_MS : undefined;
     const nowMs = typeof body.nowMs === "number" ? body.nowMs : undefined;
-    const res = await tickCitizens(ctx, {
+    const res = await tick({
       ...(advanceMs !== undefined ? { advanceMs } : advanceHours !== undefined ? { advanceMs: advanceHours } : {}),
       ...(nowMs !== undefined ? { nowMs } : {}),
     });

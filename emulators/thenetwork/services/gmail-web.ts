@@ -1,7 +1,16 @@
 import { isLoopbackUrl } from "../twin-fetch.ts";
 import { jsonResponse, parseJsonBody, strField, type ServiceContext, type ServiceResult } from "../http-helpers.ts";
-import type { GmailWebDraftRecord, GmailWebFaultKind, GmailWebRowRecord, GmailWebSentRecord } from "../state.ts";
+import { bareAddress, messageIdFor } from "../primitives/inbound-mail.ts";
+import type { GmailWebDraftRecord, GmailWebFaultKind, GmailWebRowRecord, GmailWebSentRecord, GmailWebState } from "../state.ts";
 import { onCitizenOutboundTouch, resolveCitizen } from "./citizens.ts";
+import { applyWorldEmailOutcome, bounceStormVerdict, countWorldSend } from "./email.ts";
+
+function gmailRowsInSlot(gm: GmailWebState, slot: string): GmailWebRowRecord[] {
+  const owned = new Set(
+    [gm.accountsBySlot[slot] ?? gm.accountsBySlot["0"], gm.sendAsBySlot[slot]].flatMap((a) => (a ? [bareAddress(a)] : [])),
+  );
+  return gm.rows.filter((row) => !row.account || owned.has(bareAddress(row.account)));
+}
 
 function escapeHtml(raw: string): string {
   return raw
@@ -110,7 +119,13 @@ export function injectGmailWebRow(
   ctx: ServiceContext,
   body: Record<string, unknown>,
 ): GmailWebRowRecord {
+  const gm = ctx.state.gmailWeb;
   const row = buildInjectedRow(ctx, body);
+  const account =
+    strField(body, "account") ||
+    gm.accountsBySlot[strField(body, "slot")] ||
+    gm.rows.find((r) => r.threadId === row.threadId && r.account)?.account;
+  if (account) row.account = account;
   ctx.state.gmailWeb.rows.push(row);
   return row;
 }
@@ -213,7 +228,7 @@ function renderGmailSlotHtml(ctx: ServiceContext, slot: string, activeFault: Gma
   }
 
   const embed = (value: unknown) => JSON.stringify(value).replace(/</g, "\\u003c");
-  const rowsJson = embed(gm.rows);
+  const rowsJson = embed(gmailRowsInSlot(gm, slot));
   const draftsJson = embed(gm.drafts.filter((d) => d.slot === slot));
   const sentJson = embed(gm.sent.filter((s) => s.slot === slot));
   const initialSeq = ctx.state.seq + 1;
@@ -899,11 +914,15 @@ export async function handleGmailWebRequest(
     const bodyText = strField(body, "bodyText");
     const bodyHtml = strField(body, "bodyHtml");
     const attachments = Array.isArray(body.attachments) ? body.attachments.map(String) : [];
+    const from = ctx.state.gmailWeb.sendAsBySlot[slot] ?? account;
+    const messageId = messageIdFor(ctx.registry.nextId(ctx.state, "gm"), from);
+    const references = ctx.state.gmailWeb.rows.flatMap((r) => (r.threadId === threadId && r.messageId ? [r.messageId] : []));
     const rec: GmailWebSentRecord = {
       slot,
       account,
-      from: ctx.state.gmailWeb.sendAsBySlot[slot] ?? account,
+      from,
       threadId,
+      messageId,
       to,
       subject,
       bodyText,
@@ -921,6 +940,9 @@ export async function handleGmailWebRequest(
       subject,
       snippet: bodyText.slice(0, 140),
       threadId,
+      account,
+      messageId,
+      ...(references.length > 0 ? { inReplyTo: references.at(-1), references } : {}),
       receivedLabel: new Date(nowMs).toUTCString(),
       createdAtMs: nowMs,
     });
@@ -934,15 +956,22 @@ export async function handleGmailWebRequest(
     }
     if (ctx.state.livingWorld.isEnabled()) {
       for (const recipient of to) {
-        ctx.state.livingWorld.onEmailSent({
+        const storm = bounceStormVerdict(ctx, "gmail_web", path, messageId, recipient);
+        const touched = ctx.state.livingWorld.onEmailSent({
+          ...(storm.outcome ? { outcome: storm.outcome } : {}),
+          threadId,
+          messageId,
+          references,
+          account,
           provider: "gmail_web",
-          to: recipient,
-          from: account,
+          to: bareAddress(recipient),
+          from,
           subject,
           text: bodyText || bodyHtml || subject,
           emailId: threadId,
           nowMs,
         });
+        if (touched.matched) countWorldSend(ctx, from);
       }
     }
     const webhookIds: string[] = [];
@@ -952,13 +981,27 @@ export async function handleGmailWebRequest(
       const touch = onCitizenOutboundTouch(ctx, {
         surface: "gmail",
         citizen,
-        senderEmail: account,
+        senderEmail: from,
         subject,
         text: bodyText,
         html: bodyHtml,
+        emailId: threadId,
+        threadId,
+        references: [...references, messageId],
+        account,
       });
+      countWorldSend(ctx, from);
       if (touch.immediateEmailOutcome === "hard_bounce" || touch.immediateEmailOutcome === "soft_bounce") {
         const isSoft = touch.immediateEmailOutcome === "soft_bounce";
+        applyWorldEmailOutcome(ctx, {
+          atMs: nowMs,
+          personId: citizen.citizenId,
+          provider: "gmail_web",
+          emailId: threadId,
+          from,
+          to: addr,
+          outcome: touch.immediateEmailOutcome,
+        });
         ctx.state.gmailWeb.rows.push({
           id: ctx.registry.nextId(ctx.state, "gmr"),
           bucket: "bounce",
@@ -973,7 +1016,11 @@ export async function handleGmailWebRequest(
           threadId,
           receivedLabel: new Date(nowMs).toUTCString(),
           bouncedRecipient: addr,
-          kind: "bounce",
+          kind: isSoft ? "soft_bounce" : "bounce",
+          account,
+          messageId: messageIdFor(ctx.registry.nextId(ctx.state, "dsn"), "mailer-daemon@mail.example.test"),
+          inReplyTo: messageId,
+          references: [...references, messageId],
           createdAtMs: nowMs,
         });
         const deliveries = await ctx.webhooks.dispatch(ctx.state, "resend", isSoft ? "email.delivery_delayed" : "email.bounced", {
@@ -981,7 +1028,7 @@ export async function handleGmailWebRequest(
           created_at: new Date(nowMs).toISOString(),
           data: {
             email_id: threadId,
-            from: account,
+            from,
             to: [addr],
             subject,
             bounce: {
@@ -1007,9 +1054,9 @@ export async function handleGmailWebRequest(
 
   if (path === "/gmail/api/rows" && req.method === "GET") {
     const bucket = url.searchParams.get("bucket");
-    const rows = bucket
-      ? ctx.state.gmailWeb.rows.filter((r) => r.bucket === bucket)
-      : ctx.state.gmailWeb.rows;
+    const slot = url.searchParams.get("slot");
+    const visible = slot ? gmailRowsInSlot(ctx.state.gmailWeb, slot) : ctx.state.gmailWeb.rows;
+    const rows = bucket ? visible.filter((r) => r.bucket === bucket) : visible;
     return {
       service: "gmail_web",
       response: jsonResponse({ rows }),
@@ -1105,6 +1152,8 @@ export interface MockGmailClient {
     threadId?: string;
     receivedLabel?: string;
     bouncedRecipient?: string;
+    account?: string;
+    slot?: string;
   }): Promise<Record<string, unknown>>;
   state(): Promise<Record<string, unknown>>;
 }

@@ -13,6 +13,7 @@ import { isMarker } from "../data/markers.vibe";
 import { deliverLoopback, fixtureTime, type FixtureClock, handleClockControl, isLoopbackAuthority, parseJson, readMultipart, redactRequestPaths } from "./shared.vibe";
 import { decodeBase64, digest, randomText } from "./shared.host.ts";
 import { asNumber, asRecord, asString, BOT_PERMISSIONS, DISCORD_VERIFY_KEY, fileBase64, isFile, signHex } from "./discord.host.ts";
+import { fixedText, jsonText, repeatText } from "../text.host.ts";
 
 export { DISCORD_VERIFY_KEY };
 
@@ -387,7 +388,7 @@ export async function createDiscordEmulator(options: EmulatorOptions = {}): Prom
       session.seq += 1;
       const event = { op: 0, t, s: session.seq, d: t.startsWith("MESSAGE_") && "author" in d ? strip(session.intents, d) : d };
       session.events = [...session.events.slice(-199), event];
-      for (const conn of hub.get(namespace) ?? []) if (conn.session === id) conn.ws.sendText(JSON.stringify(event));
+      for (const conn of hub.get(namespace) ?? []) if (conn.session === id) conn.ws.sendText(jsonText(event));
     }
   }
 
@@ -695,11 +696,11 @@ export async function createDiscordEmulator(options: EmulatorOptions = {}): Prom
   effect function verifyEndpoint(url: unknown) {
     const reject = invalidForm(["interactions_endpoint_url"], "APPLICATION_INTERACTIONS_ENDPOINT_URL_INVALID", "The specified interactions endpoint url could not be verified.");
     if (typeof url !== "string") throw reject;
-    const ping = JSON.stringify({ application_id: BOT, id: String((try big(BOT)) + 7n), token: randomText(24, "base64url"), type: 1, user: null, version: 1 });
+    const ping = jsonText({ application_id: BOT, id: String((try big(BOT)) + 7n), token: randomText(24, "base64url"), type: 1, user: null, version: 1 });
     const stamp = String(Math.floor(Date.now() / 1000));
     const good = try promise(() => deliverLoopback(url, ping, signed(stamp, ping)));
     if (good.status !== 200 || asRecord(parseJson(good.text))?.type !== 1) throw reject;
-    const forged = try promise(() => deliverLoopback(url, ping, { "x-signature-ed25519": "0".repeat(128), "x-signature-timestamp": stamp }));
+    const forged = try promise(() => deliverLoopback(url, ping, { "x-signature-ed25519": repeatText("0", 128), "x-signature-timestamp": stamp }));
     if (forged.status !== 401) throw reject;
   }
 
@@ -714,12 +715,12 @@ export async function createDiscordEmulator(options: EmulatorOptions = {}): Prom
     const resetAfter = (current.start + RATE.windowMs - c.now) / 1000;
     const headers = {
       "x-ratelimit-limit": String(RATE.limit), "x-ratelimit-remaining": String(Math.max(0, RATE.limit - current.used)),
-      "x-ratelimit-reset": ((current.start + RATE.windowMs) / 1000).toFixed(3), "x-ratelimit-reset-after": resetAfter.toFixed(3), "x-ratelimit-bucket": hash,
+      "x-ratelimit-reset": fixedText((current.start + RATE.windowMs) / 1000, 3), "x-ratelimit-reset-after": fixedText(resetAfter, 3), "x-ratelimit-bucket": hash,
     };
     for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
     if (current.used <= RATE.limit) return false;
     res.setHeader("x-ratelimit-scope", "user");
-    sendJson(res, 429, { message: "You are being rate limited.", retry_after: Number(resetAfter.toFixed(3)), global: false, code: 0 }, { "retry-after": String(Math.ceil(resetAfter)) });
+    sendJson(res, 429, { message: "You are being rate limited.", retry_after: Number(fixedText(resetAfter, 3)), global: false, code: 0 }, { "retry-after": String(Math.ceil(resetAfter)) });
     return true;
   }
 
@@ -1473,8 +1474,8 @@ export async function createDiscordEmulator(options: EmulatorOptions = {}): Prom
       payloadData = { id: command.id, name: command.name, type: command.type, ...(Array.isArray(data.options) ? { options: data.options } : {}), ...(command.guild_id ? { guild_id: command.guild_id } : {}) };
     } else if (type === 3 || type === 5) {
       source = asString(body.message_id) ? findMessage(state, channelId, String(body.message_id)) : undefined;
-      const ids = JSON.stringify(source?.components ?? []);
-      if (type === 3 && (!source || source.author.id !== BOT || !ids.includes(JSON.stringify(data.custom_id ?? null)))) {
+      const ids = jsonText(source?.components ?? []);
+      if (type === 3 && (!source || source.author.id !== BOT || !ids.includes(jsonText(data.custom_id ?? null)))) {
         try send(res, 400, { ok: false, error: "unknown_component" });
         return true;
       }
@@ -1502,7 +1503,7 @@ export async function createDiscordEmulator(options: EmulatorOptions = {}): Prom
     const url = asString(state.application.interactions_endpoint_url);
     let delivery: Json = { transport: "gateway", sessions: [...(hub.get(namespace) ?? [])].filter((conn) => conn.session).length };
     if (url) {
-      const text = JSON.stringify(payload);
+      const text = jsonText(payload);
       const sent = try promise(() => deliverLoopback(url, text, signed(String(Math.floor(now / 1000)), text)));
       delivery = { transport: "http", status: sent.status, ...(sent.error ? { error: sent.error } : {}) };
       const reply = sent.status === 200 ? asRecord(parseJson(sent.text)) : undefined;
@@ -1588,7 +1589,7 @@ export async function createDiscordEmulator(options: EmulatorOptions = {}): Prom
       const namespace = run ?? ctx.namespace;
       const state = () => ctx.getState(namespace);
       const conn: Conn = { ws: undefined as unknown as EmulatorWebSocket, intents: 0 };
-      const send = (payload: Json) => conn.ws.sendText(JSON.stringify(payload));
+      const send = (payload: Json) => conn.ws.sendText(jsonText(payload));
       const version = url.searchParams.get("v");
       conn.ws = acceptWebSocket(req, socket, {
         head,
@@ -1610,7 +1611,7 @@ export async function createDiscordEmulator(options: EmulatorOptions = {}): Prom
               conn.session = String(d.session_id);
               conn.intents = session.intents;
               (hub.get(namespace) ?? hub.set(namespace, new Set()).get(namespace))?.add(conn);
-              for (const event of session.events.filter((e) => Number(e.s) > seq)) ws.sendText(JSON.stringify(event));
+              for (const event of session.events.filter((e) => Number(e.s) > seq)) ws.sendText(jsonText(event));
               return dispatch(namespace, s, "RESUMED", {}, 0, conn);
             }
             const intents = d.intents;

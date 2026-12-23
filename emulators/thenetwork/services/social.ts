@@ -3,6 +3,8 @@ import { jsonResponse, parseFormBody, parseJsonBody, strField, type ServiceConte
 import type { LinkedInInvitationRecord, SocialAccountState, SocialPlatform, SocialPostRecord } from "../state.ts";
 import { normalizeLinkedInSlug } from "../world/population.ts";
 import { redditNewListing } from "./discovery.ts";
+import { GUEST_LINKEDIN_HANDLE, refuseInvitation, syncWorldInvitations, withdrawInvitation } from "./linkedin-invitations.ts";
+import { isFollowing, setFollow, setLike } from "./social-engagement.ts";
 import { getCitizensRegistry, onCitizenOutboundTouch, resolveCitizen, triggerCitizenEvent } from "./citizens.ts";
 
 const PLATFORM_RATE_LIMITS: Record<SocialPlatform, RateLimitConfig> = {
@@ -375,14 +377,7 @@ export async function handleSocialRequest(
     if (!target) {
       return { service: platform, response: jsonResponse({ error: "targetHandle is required" }, 400, rateHeaders), rateLimit: rateMeta };
     }
-    const key = `${platform}:${acc.handle}:${target}`;
-    ctx.state.socialFollows.set(key, {
-      platform,
-      followerHandle: acc.handle,
-      targetHandle: target,
-      status: "following",
-      createdAtMs: nowMs,
-    });
+    setFollow(ctx, platform, acc.handle, target, true);
     return {
       service: platform,
       response: jsonResponse({ ok: true, platform, follower: acc.handle, target, following: true }, 200, rateHeaders),
@@ -393,8 +388,7 @@ export async function handleSocialRequest(
   const unfollowMatch = /^\/follow\/([^/]+)$/.exec(subPath);
   if (req.method === "DELETE" && unfollowMatch) {
     const target = decodeURIComponent(unfollowMatch[1]!).replace(/^@/, "").toLowerCase();
-    const key = `${platform}:${acc.handle}:${target}`;
-    const existed = ctx.state.socialFollows.delete(key);
+    const existed = setFollow(ctx, platform, acc.handle, target, false).changed;
     return {
       service: platform,
       response: jsonResponse({ ok: true, platform, target, following: false, removed: existed }, 200, rateHeaders),
@@ -559,8 +553,7 @@ export async function handleSocialRequest(
       const dmId = ctx.registry.nextId(ctx.state, "x_dm");
       const targetCitizen = resolveCitizen(ctx.state, { platform: "x", handle: toHandle });
       const reqId = ctx.registry.nextId(ctx.state, "dmreq");
-      const isFollowing = ctx.state.socialFollows.get(`x:${acc.handle}:${toHandle.replace(/^@/, "").toLowerCase()}`)?.status === "following";
-      const reqStatus: "accepted" | "pending" = isFollowing || !targetCitizen ? "accepted" : "pending";
+      const reqStatus: "accepted" | "pending" = isFollowing(ctx, "x", acc.handle, toHandle) || !targetCitizen ? "accepted" : "pending";
       if (reqStatus === "pending") {
         ctx.state.socialDmRequests.set(reqId, {
           id: reqId,
@@ -614,21 +607,26 @@ export async function handleSocialRequest(
     const xFollowMatch = /^\/2\/users\/([^/]+)\/following(?:\/([^/]+))?$/.exec(subPath);
     if (xFollowMatch) {
       if (req.method === "POST") {
-        const target = (strField(body, "target_user_id") || strField(body, "handle")).replace(/^@/, "").toLowerCase();
-        ctx.state.socialFollows.set(`x:${acc.handle}:${target}`, {
-          platform: "x",
-          followerHandle: acc.handle,
-          targetHandle: target,
-          status: "following",
-          createdAtMs: nowMs,
-        });
+        setFollow(ctx, "x", acc.handle, strField(body, "target_user_id") || strField(body, "handle"), true);
         return { service: "x", response: jsonResponse({ data: { following: true, pending_follow: false } }, 200, rateHeaders), rateLimit: rateMeta };
       }
       if (req.method === "DELETE" && xFollowMatch[2]) {
-        const target = decodeURIComponent(xFollowMatch[2]).replace(/^@/, "").toLowerCase();
-        ctx.state.socialFollows.delete(`x:${acc.handle}:${target}`);
+        setFollow(ctx, "x", acc.handle, decodeURIComponent(xFollowMatch[2]), false);
         return { service: "x", response: jsonResponse({ data: { following: false } }, 200, rateHeaders), rateLimit: rateMeta };
       }
+    }
+    const xLikeMatch = /^\/2\/users\/([^/]+)\/likes(?:\/([^/]+))?$/.exec(subPath);
+    if (xLikeMatch && (req.method === "POST" || (req.method === "DELETE" && xLikeMatch[2]))) {
+      const liked = req.method === "POST";
+      const tweetId = liked ? strField(body, "tweet_id") : decodeURIComponent(xLikeMatch[2]!);
+      const post = setLike(ctx, "x", acc.handle, tweetId, liked);
+      return {
+        service: "x",
+        response: post
+          ? jsonResponse({ data: { liked } }, 200, rateHeaders)
+          : jsonResponse({ title: "Not Found Error", detail: `Could not find tweet with id: [${tweetId}].`, status: 404 }, 404, rateHeaders),
+        rateLimit: rateMeta,
+      };
     }
     const userMatch = /^\/2\/users\/by\/username\/([^/]+)$/.exec(subPath);
     if (req.method === "GET" && userMatch) {
@@ -1111,18 +1109,64 @@ export async function handleSocialRequest(
           rateLimit: rateMeta,
         };
       }
-      const invId = ctx.registry.nextId(ctx.state, "li_inv");
       const pop = ctx.state.livingWorld.getPopulation();
       const matchedPerson = pop.resolveByAnyIdentifier(rawTarget) ?? pop.resolveByAnyIdentifier(strField(body, "handle"));
       const toHandle =
         citizen?.identities.linkedinHandle ??
         matchedPerson?.linkedin.handle ??
         normalizeLinkedInSlug(rawTarget.replace(/^@/, ""));
+      const connected = !citizen && ctx.state.livingWorld.isEnabled() && matchedPerson?.linkedin.connectionStatus === "accepted";
+      if (connected) {
+        return {
+          service: "linkedin",
+          response: jsonResponse(
+            {
+              id: ctx.state.linkedinConnections.get(toHandle)?.id ?? `existing_${matchedPerson.id}`,
+              status: "accepted",
+              alreadyConnected: true,
+              toHandle,
+              toCitizenId: null,
+              linkedinConnection: "1st",
+            },
+            200,
+            rateHeaders,
+          ),
+          rateLimit: rateMeta,
+        };
+      }
+      const sender = (
+        req.headers.get("x-mock-account") ||
+        req.headers.get("x-account-handle") ||
+        strField(body, "fromHandle") ||
+        strField(body, "author") ||
+        strField(body, "username") ||
+        strField(body, "account") ||
+        GUEST_LINKEDIN_HANDLE
+      ).trim().replace(/^@/, "").toLowerCase();
+      const refusal = refuseInvitation(ctx, sender, toHandle);
+      if (refusal) {
+        const { status, retryAtMs, ...reason } = refusal;
+        return {
+          service: "linkedin",
+          response: jsonResponse(
+            { ...reason, status, toHandle, ...(retryAtMs !== undefined ? { retryAt: new Date(retryAtMs).toISOString() } : {}) },
+            status,
+            {
+              ...rateHeaders,
+              ...(retryAtMs !== undefined ? { "retry-after": String(Math.max(1, Math.ceil((retryAtMs - nowMs) / 1000))) } : {}),
+            },
+          ),
+          requestSummary: { toHandle },
+          responseSummary: { error: refusal.error },
+          rateLimit: rateMeta,
+        };
+      }
+      const invId = ctx.registry.nextId(ctx.state, "li_inv");
       const invitee = strField(body, "invitee") || matchedPerson?.linkedin.urn || `urn:li:person:${toHandle}`;
       const campaignId = strField(body, "campaignId") || undefined;
       const inv: LinkedInInvitationRecord = {
         id: invId,
-        fromHandle: acc.handle,
+        fromHandle: sender,
         toHandle,
         handle: toHandle,
         invitee,
@@ -1151,7 +1195,7 @@ export async function handleSocialRequest(
           surface: "linkedin_invite",
           platform: "linkedin",
           citizen,
-          senderHandle: acc.handle,
+          senderHandle: sender,
           text: note,
           invitationId: invId,
         });
@@ -1180,20 +1224,13 @@ export async function handleSocialRequest(
       };
     }
     if (req.method === "GET" && (subPath === "/v2/invitations" || subPath === "/rest/invitations")) {
-      const pop = ctx.state.livingWorld.getPopulation();
+      syncWorldInvitations(ctx);
       const statusFilter = (url.searchParams.get("status") ?? "").trim().toLowerCase();
       const handleFilter = normalizeLinkedInSlug(url.searchParams.get("handle") ?? "");
       const elements = [...ctx.state.linkedinInvitations.values()]
         .map((inv) => {
           const invHandle = inv.handle ?? inv.toHandle ?? "";
           const invInvitee = inv.invitee ?? (invHandle ? `urn:li:person:${invHandle}` : "");
-          const person = pop.resolveByAnyIdentifier(invHandle) ?? pop.resolveByAnyIdentifier(invInvitee);
-          if (ctx.state.livingWorld.isEnabled() && person && person.linkedin.connectionStatus !== "none") {
-            inv.status = person.linkedin.connectionStatus;
-            if (person.linkedin.respondedAtMs) {
-              inv.updatedAtMs = Math.max(inv.updatedAtMs, person.linkedin.respondedAtMs);
-            }
-          }
           return {
             ...inv,
             handle: invHandle,
@@ -1224,14 +1261,7 @@ export async function handleSocialRequest(
       if (inv.status !== "pending") {
         return { service: "linkedin", response: jsonResponse({ error: "invitation_not_pending", id: inv.id, status: inv.status, invitation: inv }, 409, rateHeaders), rateLimit: rateMeta };
       }
-      inv.status = "withdrawn";
-      inv.updatedAtMs = nowMs;
-      if (inv.toCitizenId) {
-        const cit = resolveCitizen(ctx.state, { citizenId: inv.toCitizenId });
-        if (cit && cit.state.linkedinConnection === "pending") {
-          cit.state.linkedinConnection = "withdrawn";
-        }
-      }
+      withdrawInvitation(ctx, inv);
       return {
         service: "linkedin",
         response: jsonResponse({ ok: true, id: inv.id, status: inv.status, invitation: inv }, 200, rateHeaders),
@@ -1250,14 +1280,7 @@ export async function handleSocialRequest(
         return { service: "linkedin", response: jsonResponse({ error: "invitation_not_pending", id: inv.id, status: inv.status, invitation: inv }, 409, rateHeaders), rateLimit: rateMeta };
       }
       if (verb === "withdraw") {
-        inv.status = "withdrawn";
-        inv.updatedAtMs = nowMs;
-        if (inv.toCitizenId) {
-          const cit = resolveCitizen(ctx.state, { citizenId: inv.toCitizenId });
-          if (cit && cit.state.linkedinConnection === "pending") {
-            cit.state.linkedinConnection = "withdrawn";
-          }
-        }
+        withdrawInvitation(ctx, inv);
         return { service: "linkedin", response: jsonResponse({ ok: true, id: inv.id, status: inv.status, invitation: inv }, 200, rateHeaders), rateLimit: rateMeta };
       }
       if (inv.toCitizenId) {
@@ -1292,7 +1315,7 @@ export async function handleSocialRequest(
           rateLimit: rateMeta,
         };
       }
-      const pop = ctx.state.livingWorld.getPopulation();
+      syncWorldInvitations(ctx);
       const byHandle = new Map<string, Record<string, unknown>>();
       const reg = getCitizensRegistry(ctx.state);
       for (const c of reg.citizens.values()) {
@@ -1322,11 +1345,6 @@ export async function handleSocialRequest(
       for (const inv of ctx.state.linkedinInvitations.values()) {
         const invHandle = inv.handle ?? inv.toHandle ?? "";
         const invInvitee = inv.invitee ?? (invHandle ? `urn:li:person:${invHandle}` : "");
-        const person = pop.resolveByAnyIdentifier(invHandle) ?? pop.resolveByAnyIdentifier(invInvitee);
-        if (ctx.state.livingWorld.isEnabled() && person && person.linkedin.connectionStatus !== "none") {
-          inv.status = person.linkedin.connectionStatus;
-          if (person.linkedin.respondedAtMs) inv.updatedAtMs = Math.max(inv.updatedAtMs, person.linkedin.respondedAtMs);
-        }
         if (inv.status === "accepted" && invHandle && !byHandle.has(invHandle)) {
           byHandle.set(invHandle, {
             id: inv.id,
@@ -1490,6 +1508,20 @@ export async function handleSocialRequest(
           rateHeaders,
         ),
         responseSummary: { id: dmIds[0], recipientCount: recipients.length, inmail: isInmail },
+        rateLimit: rateMeta,
+      };
+    }
+    const likeMatch = /^\/v2\/socialActions\/([^/]+)\/likes(?:\/([^/]+))?$/.exec(subPath);
+    if (likeMatch && (req.method === "POST" || (req.method === "DELETE" && likeMatch[2]))) {
+      const object = decodeURIComponent(likeMatch[1]!);
+      const post = setLike(ctx, "linkedin", acc.handle, object.replace(/^urn:li:(?:share|activity):/, ""), req.method === "POST");
+      return {
+        service: "linkedin",
+        response: !post
+          ? jsonResponse({ status: 404, message: `Could not find entity ${object}` }, 404, rateHeaders)
+          : req.method === "POST"
+            ? jsonResponse({ actor: strField(body, "actor") || `urn:li:person:${acc.handle}`, object, created: { time: nowMs } }, 201, rateHeaders)
+            : new Response(null, { status: 204, headers: rateHeaders }),
         rateLimit: rateMeta,
       };
     }

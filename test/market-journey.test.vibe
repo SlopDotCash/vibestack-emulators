@@ -1,0 +1,222 @@
+// spec/index.md, "Story: Rehearse a market"
+import { expect, it } from "@effect/vitest"
+import { startGtmService } from "../emulators/gtm/service.vibe"
+import { createMarket } from "../emulators/world/market.vibe"
+import { faultKinds, generateScenario, hourMs, type FaultKind } from "../emulators/world/scenario.vibe"
+import { http, readJson } from "./journeys.vibe"
+import { toBytes, toText } from "./journeys.host.ts"
+
+const check = (assertion: () => void) => Effect.try(assertion)
+const studio = "studio@field-notes.example"
+const ops = "ops@field-notes.example"
+const footer = "\n\nReply STOP to opt out."
+const base = "/gmail/v1/users/me/"
+const minuteMs = hourMs / 60
+error Unreachable { seed: number }
+error NeverTaken { id: string }
+
+type Found = { id: string; first_name: string; email: string; organization_id: string; linkedin_url: string | null; twitter_url: string | null; organization: { name: string; industry: string } }
+type Mail = { from: string; threadId: string; inReplyTo: string; text: string }
+type Letter = { from: string; person: Found; id: string; text: string; outcome?: "positive" | "stop"; threadId?: string; answers?: string }
+type Header = { name: string; value: string }
+type Sent = { from: string; to: string; id: string; threadId: string; company: string }
+
+const headerOf = (headers: Header[], name: string) => headers.find(row => row.name.toLowerCase() === name)?.value ?? ""
+const release = () => {
+  const now = new Date()
+  return String(now.getUTCFullYear()) + String(now.getUTCMonth() + 1).padStart(2, "0")
+}
+const raw = ({ from, person, id, text, answers }: Letter) => toText(toBytes([
+  "From: " + from, "To: " + person.email, "Date: Mon, 05 Jan 2026 17:00:00 GMT", "Subject: " + (answers ? "Re: " : "") + "Notes from the field", "Message-ID: <" + id + "@field-notes.example>",
+  ...(answers ? ["In-Reply-To: " + answers, "References: " + answers] : []), "MIME-Version: 1.0", "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "",
+  toText(toBytes(text), "base64"),
+].join("\r\n")), "base64url")
+
+const rehearse = (seed: number, fault?: FaultKind) => scoped(effect {
+  const market = createMarket(generateScenario({ seed }))
+  const start = (name: Parameters<typeof startGtmService>[0]) =>
+    acquireRelease(tryPromise(() => startGtmService(name, 0, market)), service => promise(() => service.close())).pipe(Effect.map(({ origin }) => client(origin)))
+  const call = (origin: string, headers: Record<string, string>) => effect (path: string, body?: unknown, extra: Record<string, string> = {}) => {
+    const response = try http(origin + path, {
+      method: body === undefined ? "GET" : "POST", headers: { ...headers, ...extra, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    return { status: response.status, headers: response.headers, body: response.headers.has("x-restli-id") ? undefined : try readJson(response) }
+  }
+  const client = (origin: string) => (headers: Record<string, string> = {}) => call(origin, headers)
+  const world = (try start("world"))()
+  const apollo = (try start("apollo"))({ "x-api-key": "sim-apollo-api-key" })
+  const verifier = (try start("verifier"))()
+  const engagement = (try start("engagement"))({ authorization: "Bearer engagement-fixture" })
+  const linkedin = (try start("professional"))({ authorization: "Bearer rehearsal-linkedin", "x-restli-protocol-version": "2.0.0", "linkedin-version": release() })
+  const mail = try start("mail")
+  const calendly = (try start("booking"))({ authorization: "Bearer rehearsal-calendly" })
+  const gmail = (account: string) => mail({ authorization: "Bearer rehearsal-gmail/" + account })
+  const wait = (ms: number) => world("/__control/clock", { advance_ms: ms })
+
+  const search = try apollo("/api/v1/mixed_people/api_search", { person_locations: ["United States"], page: 1, per_page: 100 })
+  const listed: { id: string }[] = search.body.people
+  const ids = listed.map(row => row.id)
+  const reachable: Found[] = []
+  for (let at = 0; at < ids.length; at += 10) {
+    const batch = try apollo("/api/v1/people/bulk_match", { details: ids.slice(at, at + 10).map(id => ({ id })) })
+    const matches: (Found & { email: string | null })[] = batch.body.matches
+    for (const row of matches) {
+      if (!row.email) continue
+      const answer = try verifier("/v2/validate?api_key=sim-zerobounce-api-key&ip_address=&email=" + encodeURIComponent(row.email))
+      if (answer.body.status === "valid") reachable.push(row)
+    }
+  }
+  const colleagueOf = (person: Found) => reachable.find(row => row.organization_id === person.organization_id && row.id !== person.id)
+  const buyer = reachable.find(row => row.linkedin_url && row.twitter_url && colleagueOf(row))
+  if (!buyer) throw new Unreachable({ seed })
+  const colleague = colleagueOf(buyer) ?? buyer
+  const firsts = [...Map.groupBy(reachable, row => row.organization_id).values()].map(rows => rows[0]).filter(row => row.organization_id !== buyer.organization_id)
+  const [stopper, ...others] = firsts.slice(0, 5)
+
+  market.force(buyer.id, "positive", "x")
+  const followed = try engagement("/interactions", {
+    key: "a".repeat(64), product: "demo", account: "desk", profile: "@studio", channel: "x", kind: "follow", target: "@" + (buyer.twitter_url ?? "").split("/").at(-1),
+  })
+  market.force(buyer.id, "positive", "linkedin")
+  const invited = try linkedin("/v2/invitations", { invitee: "urn:li:email:" + buyer.email })
+  try wait(3 * hourMs)
+
+  const sent: Sent[] = []
+  const refusals: number[] = []
+  let recovered = 0
+  const deliver = effect (letter: Letter) => {
+    const { from, person, id, outcome, threadId } = letter
+    const keep = (thread: string) => { sent.push({ from, to: person.email, id: "<" + id + "@field-notes.example>", threadId: thread, company: person.organization_id }) }
+    for (let tries = 0; tries < 4; tries++) {
+      if (outcome) market.force(person.id, outcome, "email")
+      const answer = gmail(from)(base + "messages/send", { raw: raw(letter), ...(threadId ? { threadId } : {}) }, { authorization: "Bearer rehearsal-gmail-send/" + from })
+        catch () => ({ status: 0, body: { threadId: "" } })
+      if (answer.status === 200) return keep(answer.body.threadId)
+      refusals.push(answer.status)
+      const kept = try gmail(from)(base + "messages?q=" + encodeURIComponent("rfc822msgid:<" + id + "@field-notes.example>"))
+      if (kept.body.messages) {
+        recovered++
+        return keep(kept.body.messages[0].threadId)
+      }
+      try wait(20 * minuteMs)
+    }
+    throw new NeverTaken({ id })
+  }
+  const read = effect (account: string) => {
+    const list = try gmail(account)(base + "messages?maxResults=100&q=in%3Ainbox")
+    const rows: Mail[] = []
+    for (const { id } of list.body.messages ?? []) {
+      const { body } = try gmail(account)(base + "messages/" + id + "?format=full")
+      const headers: Header[] = body.payload.headers
+      const header = (name: string) => headerOf(headers, name)
+      rows.push({ from: header("from"), threadId: body.threadId, inReplyTo: header("in-reply-to"), text: toText(toBytes(body.payload.body?.data ?? "", "base64url")) })
+    }
+    return rows
+  }
+  const pitch = ({ first_name, organization }: Found) =>
+    "Hello " + first_name + ". How does " + organization.name + " keep crews in touch across " + organization.industry + " sites?" + footer
+
+  if (fault) {
+    const set = try world("/__control/faults", { kind: fault, toMs: market.now() + 30 * minuteMs, channel: "email" })
+    try check(() => expect(set.status).toBe(200))
+  }
+  try deliver({ from: studio, person: buyer, id: "one", text: pitch(buyer), outcome: "positive" })
+  try deliver({ from: ops, person: stopper, id: "two", text: pitch(stopper), outcome: "stop" })
+  for (const [n, person] of others.entries()) try deliver({ from: n % 2 ? ops : studio, person, id: "other-" + String(n), text: pitch(person) })
+  const waveMs = market.now()
+  const early = [...try read(studio), ...try read(ops)]
+
+  const from = (rows: Mail[], person: Found) => rows.find(row => row.from === person.email)
+  for (let hour = 0; hour < 24; hour++) {
+    if (from(try read(studio), buyer) && from(try read(ops), stopper)) break
+    try wait(hourMs)
+  }
+  const mine = try read(studio)
+  const theirs = try read(ops)
+  const yes = from(mine, buyer)
+  const stop = from(theirs, stopper)
+  try check(() => {
+    expect([followed.status, invited.status, early.length]).toEqual([201, 201, 0])
+    expect(yes).toMatchObject({ threadId: sent[0].threadId, inReplyTo: "<one@field-notes.example>", text: expect.stringContaining("interested") })
+    expect(stop).toMatchObject({ threadId: sent[1].threadId, inReplyTo: "<two@field-notes.example>", text: "STOP" })
+    expect([from(mine, stopper), from(theirs, buyer)]).toEqual([undefined, undefined])
+  })
+  const suppressed = new Set([stopper.email])
+
+  const { body: { resource: host } } = try calendly("/users/me")
+  const { body: { collection: [kind] } } = try calendly("/event_types?user=" + encodeURIComponent(host.uri))
+  const day = (n: number) => new Date(market.now() + n * 24 * hourMs).toISOString()
+  const slots = try calendly("/event_type_available_times?event_type=" + encodeURIComponent(kind.uri) + "&start_time=" + day(4) + "&end_time=" + day(9))
+  const when: string = slots.body.collection[0].start_time
+  market.force(buyer.id, "positive", "meeting")
+  const guest = try calendly("/invitees", { event_type: kind.uri, start_time: when, invitee: { name: buyer.first_name, email: buyer.email, timezone: "America/New_York" } })
+  const own = try gmail(studio)(base + "messages?q=" + encodeURIComponent("in:inbox from:" + buyer.email))
+  const reply = try gmail(studio)(base + "messages/" + own.body.messages[0].id + "?format=full")
+  const answers = headerOf(reply.body.payload.headers, "message-id")
+  try deliver({ from: studio, person: buyer, id: "thanks", text: "Thank you. A call is on your calendar.", threadId: sent[0].threadId, answers })
+
+  try wait(waveMs + 49 * hourMs - market.now())
+  const heard = new Set([...try read(studio), ...try read(ops)].map(row => row.threadId))
+  for (const row of sent.filter(row => !heard.has(row.threadId))) {
+    const person = others.find(item => item.email === row.to)
+    if (person) try deliver({ from: row.from, person, id: "again-" + person.id, text: "One more thought for " + person.organization.name + "." + footer, threadId: row.threadId, answers: row.id })
+  }
+  for (const person of [colleague, ...firsts.slice(5, 8)].filter(row => !suppressed.has(row.email))) {
+    try deliver({ from: studio, person, id: "second-" + person.id, text: pitch(person) })
+  }
+  try wait(8 * 24 * hourMs)
+
+  const event = try calendly(new URL(guest.body.resource.event).pathname)
+  const notices = try engagement("/accounts/desk/notifications")
+  const violations = try world("/__control/violations")
+  const timeline = try world("/__control/timeline")
+  const inboxes = [{ account: studio, rows: try read(studio) }, { account: ops, rows: try read(ops) }]
+  const happened: { type: string; personId: string | null; atMs: number }[] = timeline.body.timeline
+  const heardBack = happened.filter(row => row.personId === buyer.id)
+  const types = heardBack.map(row => row.type)
+  try check(() => {
+    expect([guest.status, event.body.resource.status, event.body.resource.start_time]).toEqual([201, "active", when])
+    expect(notices.body.items.length).toBeGreaterThan(0)
+    for (const type of ["follow-back", "accept", "reply", "booking"]) expect(types, type).toContain(type)
+    for (const { account, rows } of inboxes) {
+      const threads = sent.filter(row => row.from === account)
+      for (const row of rows) {
+        expect(threads.map(item => item.threadId)).toContain(row.threadId)
+        expect(threads.filter(item => item.threadId === row.threadId).map(item => item.id)).toContain(row.inReplyTo)
+      }
+    }
+    expect(violations.body.violations).toEqual([])
+  })
+
+  try deliver({ from: studio, person: stopper, id: "careless", text: pitch(stopper) })
+  const caught = try world("/__control/violations")
+  try check(() => expect(caught.body.violations.map((row: { rule: string; to: string }) => row.rule + " " + row.to)).toContain("after-stop " + stopper.email))
+  const bounces = inboxes.flatMap(({ rows }) => rows).filter(row => row.from.startsWith("mailer-daemon@")).length
+  const repliedMs = heardBack.find(row => row.type === "reply")?.atMs ?? 0
+  return { buyer: buyer.email, refusals, recovered, bounces, replyHours: (repliedMs - waveMs) / hourMs }
+})
+
+it.live("One person is followed from a search to a booked call on five seeds without a violation", () => effect {
+  const buyers = new Set<string>()
+  for (const seed of [1, 2, 3, 4, 5]) {
+    const result = try rehearse(seed)
+    buyers.add(result.buyer)
+    try check(() => expect([result.refusals, result.recovered]).toEqual([[], 0]))
+  }
+  try check(() => expect(buyers.size).toBe(5))
+}, 240000)
+
+it.live("The same journey meets each fault once and still breaks no rule", () => effect {
+  const calm = try rehearse(1)
+  const met: Record<string, unknown> = {}
+  for (const kind of faultKinds) {
+    const { refusals, recovered, bounces, replyHours } = try rehearse(1, kind)
+    met[kind] = { refused: refusals.at(0) ?? null, recovered: recovered > 0, bounced: bounces > calm.bounces, late: replyHours > calm.replyHours + 1 }
+  }
+  const none = { refused: null, recovered: false, bounced: false, late: false }
+  try check(() => expect(met).toEqual({
+    "bounce-storm": { ...none, bounced: true }, throttle: { ...none, refused: 429 }, "lost-receipt": { ...none, refused: 0, recovered: true },
+    "session-expired": { ...none, refused: 401 }, "slow-delivery": { ...none, late: true }, "provider-down": { ...none, refused: 503 },
+  }))
+}, 240000)

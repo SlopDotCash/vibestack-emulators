@@ -1,0 +1,350 @@
+// spec/index.md, "Story: Rehearse a market"
+import { Schema as S } from "effect";
+import { localTime, type Market, type MarketEvent, type MarketFetch } from "../../world/market.vibe";
+import { hourMs, isUuid, knownZone, type InboxMessage } from "../../world/scenario.vibe";
+import { mailbox } from "./mail-address.vibe";
+import { fingerprint } from "./shared.vibe";
+import { jsonText } from "./shared.host.ts";
+
+export type Variant = { readonly subject: string; readonly html: string };
+export type Step = { readonly delayMs: number; readonly variants: readonly Variant[] };
+export type Window = {
+  readonly timeZone: string; readonly days: readonly number[]; readonly fromMinute: number; readonly toMinute: number; readonly startMs: number; readonly endMs: number;
+};
+export type Settings = {
+  dailyLimit: number; newLeadsDaily: number; gapMs: number; stopOnReply: boolean; stopOnAutoReply: boolean; stopOnOpen: boolean; stopOnClick: boolean;
+  trackOpens: boolean; trackClicks: boolean; plainText: boolean;
+};
+export type Sender = { readonly email: string; name: string; dailyLimit: number; warmup: boolean; warmupDaily: number; state: "active" | "paused" | "error"; readonly sentAtMs: number[] };
+export type Delivery = {
+  readonly serial: number; readonly token: string; readonly step: number; readonly variant: number; readonly account: string; readonly threadId: string;
+  readonly messageId: string; readonly subject: string; readonly html: string; readonly text: string; readonly links: string[]; readonly atMs: number;
+  readonly opens: number[]; readonly clicks: number[]; repliedMs: number; bouncedMs: number;
+};
+export type LeadState = "active" | "paused" | "completed" | "replied" | "bounced" | "unsubscribed" | "engaged";
+export type Lead = {
+  readonly serial: number; readonly email: string; readonly vars: Readonly<Record<string, string>>; readonly createdMs: number; readonly sends: Delivery[];
+  state: LeadState; nextStep: number; dueMs: number;
+};
+export type Campaign = {
+  readonly serial: number; readonly createdMs: number; name: string; updatedMs: number; state: "draft" | "active" | "paused" | "completed" | "stopped";
+  steps: readonly Step[]; windows: readonly Window[]; accounts: readonly string[]; readonly settings: Settings; readonly leads: Lead[]; wakeMs: number;
+};
+export type Manual = {
+  readonly serial: number; readonly account: string; readonly to: string; readonly threadId: string; readonly messageId: string; readonly subject: string;
+  readonly text: string; readonly html: string; readonly atMs: number;
+};
+type Kind = "sent" | "opened" | "clicked" | "replied" | "auto-replied" | "bounced" | "unsubscribed";
+export type SendingEvent = { readonly kind: Kind; readonly atMs: number; readonly campaign: Campaign; readonly lead: Lead; readonly delivery: Delivery; readonly message: InboxMessage | null; readonly url: string } |
+  { readonly kind: "completed"; readonly atMs: number; readonly campaign: Campaign } | { readonly kind: "account-error"; readonly atMs: number; readonly campaign: Campaign; readonly account: string };
+export type Desk = { readonly name: string; readonly origin: () => string; readonly tell: (event: SendingEvent) => void; readonly restart: () => void };
+
+const minuteMs = 60_000;
+export const demoAccount = "studio@field-notes.example";
+export const defaults: Settings = {
+  dailyLimit: 1000, newLeadsDaily: 1000, gapMs: 10 * minuteMs, stopOnReply: true, stopOnAutoReply: false, stopOnOpen: false, stopOnClick: false,
+  trackOpens: false, trackClicks: false, plainText: false,
+};
+export const accountBody = S.Struct({
+  email: S.String.check(S.isMaxLength(254), S.isPattern(/^[a-z0-9._+-]+@(?:[a-z0-9-]+\.)+(?:example|test|invalid)$/)),
+  name: S.optionalKey(S.NonEmptyString.check(S.isMaxLength(200))),
+  daily_limit: S.optionalKey(S.Int.check(S.isBetween({ minimum: 0, maximum: 1000 }))),
+});
+export const clock = S.String.check(S.isPattern(/^(?:[01]\d|2[0-3]):[0-5]\d$/));
+export const minuteOf = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+export const emailAddress = S.String.check(S.makeFilter((value: string) => mailbox(value) || "Expected one email address"));
+export const timeZone = S.NonEmptyString.check(S.makeFilter((value: string) => knownZone(value) || "Unknown time zone"));
+
+export function uuidOf(id: string) {
+  if (isUuid(id)) return id;
+  const hex = fingerprint(["uuid", id]);
+  return [hex.slice(0, 8), hex.slice(8, 12), "4" + hex.slice(13, 16), "8" + hex.slice(17, 20), hex.slice(20, 32)].join("-");
+}
+
+const plainText = (html: string) => html.replace(/<(?:br|\/p|\/div)\b[^>]*>/gi, "\n").replace(/<[^>]*>/g, "")
+  .replaceAll("&nbsp;", " ").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&#39;", "'").replaceAll("&amp;", "&").trim();
+const optsOut = (text: string) => /\bunsubscribe\b|\bremove me\b|\b(?:do not|don'?t|stop) (?:contact|e-?mail|writ|messag)|^\s*stop[.!]*\s*$/im.test(text);
+const fill = (text: string, vars: Readonly<Record<string, string>>) =>
+  text.replace(/\{\{\s*([\w ]+?)\s*(?:\|([^{}]*))?\}\}/g, (_all, name: string, fallback: string | undefined) => vars[name] || (fallback ?? "").trim());
+
+function dayStart(atMs: number, zone: string) {
+  const { hour, minute } = localTime(atMs, zone);
+  return atMs - atMs % minuteMs - (hour * 60 + minute) * minuteMs;
+}
+
+export function localMidnight(date: string, zone: string) {
+  const noon = Date.parse(date.slice(0, 10) + "T12:00:00Z");
+  const { hour, minute } = localTime(noon, zone);
+  const shift = hour * 60 + minute - 720;
+  return noon - (720 + (shift < -600 ? shift + 1440 : shift)) * minuteMs;
+}
+
+function opening({ timeZone: zone, days, fromMinute, toMinute, startMs, endMs }: Window, fromMs: number) {
+  let at = Math.max(fromMs, startMs);
+  for (let tries = 0; tries < 20 && at < endMs; tries++) {
+    const { weekday, hour, minute } = localTime(at, zone);
+    const now = hour * 60 + minute;
+    const open = days.includes(weekday);
+    if (open && now >= fromMinute && now < toMinute) return at;
+    at += (open && now < fromMinute ? fromMinute - now : 1440 - now + fromMinute) * minuteMs - at % minuteMs;
+  }
+  return Infinity;
+}
+
+const cleanSubject = (subject: string) => "Re: " + subject.replace(/^(?:re:\s*)+/i, "");
+
+// spec/index.md, "Story: Rehearse a market"
+export function createSending(market: Market, desk: Desk) {
+  const campaigns: Campaign[] = [];
+  const manual: Manual[] = [];
+  const senders = new Map<string, Sender>();
+  const byMessage = new Map<string, { campaign: Campaign; lead: Lead; delivery: Delivery }>();
+  const byToken = new Map<string, { campaign: Campaign; lead: Lead; delivery: Delivery }>();
+  const byThread = new Map<string, { campaign: Campaign; lead: Lead; delivery: Delivery }>();
+  const removed = new Set<string>();
+  let serial = 0, run = 0;
+
+  function addSender(email: string, name = "Studio", dailyLimit = 30) {
+    const sender: Sender = { email, name, dailyLimit, warmup: true, warmupDaily: 10, state: "active", sentAtMs: [] };
+    senders.set(email, sender);
+    return sender;
+  }
+
+  function reset() {
+    if (run !== market.runs()) serial = 0;
+    run = market.runs();
+    for (const rows of [campaigns, manual]) rows.length = 0;
+    for (const rows of [senders, byMessage, byToken, byThread, removed]) rows.clear();
+    addSender(demoAccount);
+    desk.restart();
+  }
+  const current = () => { if (run !== market.runs()) reset(); };
+
+  function wake(campaign: Campaign, dueMs: number) {
+    const at = Math.max(dueMs, market.now());
+    if (at >= campaign.wakeMs || at === Infinity) return;
+    campaign.wakeMs = at;
+    market.schedule(at, () => {
+      if (campaign.wakeMs !== at || !campaigns.includes(campaign)) return;
+      campaign.wakeMs = Infinity;
+      pump(campaign);
+    });
+  }
+
+  function finish(campaign: Campaign) {
+    Object.assign(campaign, { state: "completed", updatedMs: market.now() });
+    desk.tell({ kind: "completed", atMs: market.now(), campaign });
+  }
+
+  function compose(campaign: Campaign, lead: Lead, account: string) {
+    const step = campaign.steps[lead.nextStep];
+    const variant = (lead.serial + lead.nextStep) % step.variants.length;
+    const { subject, html } = step.variants[variant];
+    const token = fingerprint([desk.name, campaign.serial, lead.serial, lead.nextStep]).slice(0, 16);
+    const before = lead.sends.at(-1);
+    const title = fill(subject, lead.vars).trim();
+    const follows = before !== undefined && !title;
+    const links: string[] = [];
+    const base = desk.origin() + "/track/";
+    const written = fill(html, lead.vars);
+    const { plainText: bare, trackClicks, trackOpens } = campaign.settings;
+    const body = bare || !trackClicks ? written : written.replace(/(<a\b[^>]*?\shref\s*=\s*)(?:"(https?:[^"]*)"|'(https?:[^']*)')/gi,
+      (_all, start: string, double: string | undefined, single: string | undefined) =>
+        start + '"' + base + "click/" + token + "/" + String(links.push((double ?? single ?? "").replaceAll("&amp;", "&")) - 1) + '"');
+    const delivery: Delivery = {
+      serial: ++serial, token, step: lead.nextStep, variant, account, threadId: follows ? before.threadId : token,
+      messageId: "<" + token + "@" + account.split("@")[1] + ">", subject: follows ? cleanSubject(before.subject) : title,
+      html: bare ? "" : body + (trackOpens ? '<img src="' + base + "open/" + token + '" width="1" height="1" alt="">' : ""),
+      text: plainText(written), links, atMs: market.now(), opens: [], clicks: [], repliedMs: 0, bouncedMs: 0,
+    };
+    return delivery;
+  }
+
+  function send(campaign: Campaign, lead: Lead, sender: Sender) {
+    const now = market.now();
+    const delivery = compose(campaign, lead, sender.email);
+    const { threadId, messageId, subject, html, text } = delivery;
+    const receipt = market.touch({ channel: "email", kind: "send", account: sender.email, to: lead.email, threadId, messageId, subject, html, text });
+    if (!receipt.accepted && receipt.reason !== "lost-receipt") {
+      lead.dueMs = now + hourMs;
+      if (sender.state === "active") desk.tell({ kind: "account-error", atMs: now, campaign, account: sender.email });
+      sender.state = "error";
+      return;
+    }
+    if (sender.state === "error") sender.state = "active";
+    sender.sentAtMs.push(now);
+    lead.sends.push(delivery);
+    const link = { campaign, lead, delivery };
+    byMessage.set(messageId, link);
+    byToken.set(delivery.token, link);
+    byThread.set(threadId, link);
+    lead.nextStep++;
+    if (lead.nextStep < campaign.steps.length) lead.dueMs = now + campaign.steps[lead.nextStep].delayMs;
+    else lead.state = "completed";
+    desk.tell({ kind: "sent", atMs: now, ...link, message: null, url: "" });
+  }
+
+  function pump(campaign: Campaign) {
+    if (campaign.state !== "active") return;
+    const now = market.now();
+    const openMs = Math.min(...campaign.windows.map(window => opening(window, now)));
+    if (openMs === Infinity) return finish(campaign);
+    if (openMs > now) return wake(campaign, openMs);
+    const { dailyLimit, newLeadsDaily, gapMs } = campaign.settings;
+    const today = dayStart(now, campaign.windows[0].timeZone);
+    const tomorrow = today + 24 * hourMs;
+    let sentToday = 0, startedToday = 0;
+    for (const { sends } of campaign.leads) {
+      sentToday += sends.filter(row => row.atMs >= today).length;
+      if (sends.length && sends[0].atMs >= today) startedToday++;
+    }
+    const usedBy = (sender: Sender) => sender.sentAtMs.filter(atMs => atMs >= today).length;
+    const freeAt = (sender: Sender) => usedBy(sender) >= sender.dailyLimit ? tomorrow : Math.max(now, (sender.sentAtMs.at(-1) ?? 0) + gapMs);
+    const waiting = campaign.leads.filter(lead => lead.state === "active").toSorted((a, b) => a.dueMs - b.dueMs || a.serial - b.serial);
+    const pool = campaign.accounts.flatMap(email => senders.get(email) ?? []).filter(sender => sender.state !== "paused");
+    const stalled = new Set<Sender>();
+    let next = Infinity;
+    for (const lead of waiting) {
+      if (lead.nextStep >= campaign.steps.length) {
+        lead.state = "completed";
+        continue;
+      }
+      const fresh = !lead.sends.length;
+      const own = lead.sends.at(-1)?.account;
+      const sender = pool.filter(row => !own || row.email === own).toSorted((a, b) => freeAt(a) - freeAt(b) || usedBy(a) - usedBy(b)).at(0);
+      if (!sender) continue;
+      const capped = sentToday >= dailyLimit || fresh && startedToday >= newLeadsDaily;
+      const readyMs = Math.max(lead.dueMs, capped ? tomorrow : stalled.has(sender) ? now + hourMs : freeAt(sender));
+      if (readyMs <= now) {
+        const count = lead.sends.length;
+        send(campaign, lead, sender);
+        if (lead.sends.length > count) {
+          sentToday++;
+          if (fresh) startedToday++;
+        } else stalled.add(sender);
+        if (lead.state === "active") next = Math.min(next, lead.dueMs);
+      } else next = Math.min(next, readyMs);
+    }
+    if (campaign.leads.length && !campaign.leads.some(lead => lead.state === "active" || lead.state === "paused")) finish(campaign);
+    else wake(campaign, next);
+  }
+
+  function optOut(email: string) {
+    removed.add(email);
+    for (const { leads } of campaigns) for (const lead of leads) if (lead.email === email) lead.state = "unsubscribed";
+  }
+
+  function heard({ type, message }: MarketEvent) {
+    current();
+    if (!message?.inReplyTo) return;
+    const link = byMessage.get(message.inReplyTo);
+    if (type === "delay") return;
+    if (!link) {
+      if ((type === "reply" || type === "stop") && manual.some(row => row.messageId === message.inReplyTo) && optsOut(message.text)) optOut(message.from);
+      return;
+    }
+    const { campaign, lead, delivery } = link;
+    const base = { atMs: message.atMs, ...link, message, url: "" };
+    if (type === "bounce") {
+      delivery.bouncedMs = message.atMs;
+      lead.state = "bounced";
+      return desk.tell({ kind: "bounced", ...base });
+    }
+    const running = lead.state === "active" || lead.state === "completed";
+    if (type === "auto-reply") {
+      if (running && campaign.settings.stopOnAutoReply) lead.state = "replied";
+      return desk.tell({ kind: "auto-replied", ...base });
+    }
+    delivery.repliedMs ||= message.atMs;
+    if (running && campaign.settings.stopOnReply) lead.state = "replied";
+    desk.tell({ kind: "replied", ...base });
+    if (!optsOut(message.text)) return;
+    optOut(lead.email);
+    desk.tell({ kind: "unsubscribed", ...base });
+  }
+
+  function fetched({ url, atMs, profile }: MarketFetch) {
+    current();
+    if (profile === "webhook" || !url.startsWith(desk.origin() + "/track/")) return;
+    const [kind, token, index] = url.slice((desk.origin() + "/track/").length).split("/");
+    const link = byToken.get(token);
+    if (!link) return;
+    const { lead, delivery, campaign } = link;
+    const opened = kind === "open";
+    (opened ? delivery.opens : delivery.clicks).push(atMs);
+    if (lead.state === "active" && (opened ? campaign.settings.stopOnOpen : campaign.settings.stopOnClick)) lead.state = "engaged";
+    desk.tell({ kind: opened ? "opened" : "clicked", atMs, ...link, message: null, url: opened ? "" : delivery.links.at(Number(index)) ?? "" });
+  }
+
+  const stop = market.observe({ event: heard, fetch: fetched });
+  reset();
+
+  return {
+    campaigns, senders, manual, current, reset, stop, addSender,
+    now: () => market.now(),
+    create(name: string) {
+      const now = market.now();
+      const campaign: Campaign = {
+        serial: ++serial, createdMs: now, updatedMs: now, name, state: "draft", steps: [], windows: [], accounts: [], settings: { ...defaults }, leads: [], wakeMs: Infinity,
+      };
+      campaigns.push(campaign);
+      return campaign;
+    },
+    touch(campaign: Campaign) {
+      campaign.updatedMs = market.now();
+      if (campaign.state === "active") wake(campaign, market.now());
+    },
+    start(campaign: Campaign) {
+      if (!campaign.steps.length) return "Add an email sequence first";
+      if (!campaign.windows.length) return "Add a sending schedule first";
+      if (!campaign.accounts.length) return "Add a sending account first";
+      if (!campaign.accounts.every(email => senders.has(email))) return "Unknown sending account";
+      Object.assign(campaign, { state: "active", updatedMs: market.now() });
+      wake(campaign, market.now());
+      return "";
+    },
+    halt(campaign: Campaign, state: "paused" | "stopped") {
+      Object.assign(campaign, { state, updatedMs: market.now() });
+    },
+    enroll(campaign: Campaign, address: string, vars: Readonly<Record<string, string>>) {
+      const email = address.trim().toLowerCase();
+      const known = campaign.leads.find(lead => lead.email === email);
+      if (known) return { lead: known, added: false };
+      const now = market.now();
+      const lead: Lead = {
+        serial: ++serial, email, vars, createdMs: now, sends: [], state: removed.has(email) ? "unsubscribed" : "active", nextStep: 0, dueMs: now,
+      };
+      campaign.leads.push(lead);
+      if (campaign.state === "completed") campaign.state = "active";
+      if (campaign.state === "active") wake(campaign, now);
+      return { lead, added: true };
+    },
+    linkOf: (threadId: string) => byThread.get(threadId),
+    tracked(kind: string, token: string, index: string) {
+      const link = byToken.get(token);
+      return kind === "click" ? link?.delivery.links.at(Number(index)) : link && "";
+    },
+    received: (account: string) => market.inbox(account).filter(row => row.channel === "email" && row.kind !== "bounce" && row.kind !== "delay"),
+    reply(account: string, message: InboxMessage, { subject, html, text }: { readonly subject: string; readonly html: string; readonly text: string }) {
+      const number = ++serial;
+      const messageId = "<" + fingerprint([desk.name, "manual", number]).slice(0, 16) + "@" + account.split("@")[1] + ">";
+      const row: Manual = {
+        serial: number, account, to: message.from, threadId: message.threadId, messageId, subject: subject || cleanSubject(message.subject), html,
+        text: text || plainText(html), atMs: market.now(),
+      };
+      const receipt = market.touch({ channel: "email", kind: "send", account, to: row.to, threadId: row.threadId, messageId, subject: row.subject, html, text: row.text });
+      if (!receipt.accepted && receipt.reason !== "lost-receipt") return receipt.reason;
+      manual.push(row);
+      const link = byThread.get(row.threadId);
+      if (link?.lead.email === row.to) byMessage.set(messageId, link);
+      return row;
+    },
+    post(url: string, body: object, account: string) {
+      market.webhook({ url, body: jsonText(body), userAgent: desk.name, account, delayMs: 1000 });
+    },
+  };
+}
+
+export type Sending = ReturnType<typeof createSending>;
+export type Placed = Extract<SendingEvent, { delivery: Delivery }>;
+export const iso = (atMs: number) => new Date(atMs).toISOString();

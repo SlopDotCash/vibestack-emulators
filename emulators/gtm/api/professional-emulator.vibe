@@ -1,8 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Schema as S } from "effect";
 import { decode, parseJson, readBody } from "./shared.vibe";
+import { refusals, sentAs } from "./engagement-emulator.vibe";
 import { closeServer, digest, encodeUrl, httpServer, jsonText, listen, randomText } from "./shared.host.ts";
 import { linkedinExample } from "./social-fixtures.vibe";
+import { createMarket, type Market, type Refusal as MarketRefusal, type Touch } from "../../world/market.vibe";
+import { defaultScenario } from "../../world/scenario.vibe";
+import { controlMarket } from "../../world/service.vibe";
 
 const modes = S.Literals([
   "success", "ugc", "encoded", "account-mismatch", "read-denied", "write-denied", "rate-limit", "redirect",
@@ -96,13 +100,21 @@ const invitationStates = S.Literals(["UNSENT", "ABORTED", "PENDING", "BOUNCED", 
 const invitationSources = S.Literals(["ABI", "PYMK", "PROFILE", "OTHER"]);
 type Invitation = {
   id: string; inviter: string; invitee: string; message?: string; state: typeof invitationStates.Type; source: typeof invitationSources.Type;
-  created: number; sentAt: number; lastModified: number; validationToken: string;
+  created: number; sentAt: number; lastModified: number; validationToken: string; threadId?: string;
 };
-const people = [
+const account = "field-notes";
+type Member = readonly [id: string, first: string, last: string, headline: string, vanity: string, connected: boolean];
+const neighbours: readonly Member[] = [
   ["k3TzP0aXbN", "Jordan", "Kale", "Community lead at Harbor Bakery", "jordan-kale", true],
   ["q8LmR2vYcT", "Morgan", "Ash", "Program organizer at Riverside Library", "morgan-ash", false],
   ["w5NdE7hGsU", "Casey", "Lind", "Studio manager at Field Notes Workshop", "casey-lind", false],
-] as const;
+];
+function roster(market: Market): readonly Member[] {
+  return [...neighbours, ...market.people().flatMap(({ id, name, title, companyId, handles }): Member[] => {
+    const [first, ...rest] = name.split(" ");
+    return handles.linkedin ? [[id, first, rest.join(" "), title + " at " + (market.company(companyId)?.name ?? ""), handles.linkedin, false]] : [];
+  })];
+}
 const personUrn = S.String.check(S.isPattern(/^urn:li:person:[\w-]{1,100}$/));
 const inviteeUrn = S.String.check(S.isPattern(/^urn:li:(?:person:[\w-]{1,100}|email:[^\s@]+@[^\s@]+\.[a-z]{2,63})$/i));
 const invitationUrn = S.String.check(S.isPattern(/^urn:li:invitation:[1-9]\d{0,18}$/));
@@ -125,7 +137,7 @@ const messageBody = S.Struct({
   attachments: S.optionalKey(S.Array(S.String).check(S.isMaxLength(0))),
 });
 
-function member([id, first, last, headline, vanity]: (typeof people)[number]) {
+function member([id, first, last, headline, vanity]: Member) {
   const localized = (value: string) => ({ localized: { en_US: value }, preferredLocale: { country: "US", language: "en" } });
   return { id, localizedFirstName: first, localizedLastName: last, localizedHeadline: headline, vanityName: vanity,
     firstName: localized(first), lastName: localized(last), headline: localized(headline) };
@@ -142,7 +154,7 @@ function receipt(row: Item) {
   return "urn:li:" + row.kind + ":71000000" + String(row.serial).padStart(11, "0");
 }
 
-function initial(first: number, seed: unknown, scenario: unknown) {
+function initial(first: number, seed: unknown, scenario: unknown, market: Market) {
   const options = { onExcessProperty: "error" } as const;
   const mode = S.decodeUnknownOption(modes, options)(scenario);
   const current = seed === undefined
@@ -157,7 +169,7 @@ function initial(first: number, seed: unknown, scenario: unknown) {
   }
   return {
     mode: mode.value, posts, sequence: last, text: new Map<string, string>(), posted: new Map<string, Posted>(),
-    requests: Array<string>(), invitations: new Map<string, Invitation>(), messages: 0,
+    requests: Array<string>(), invitations: new Map<string, Invitation>(), messages: 0, market, run: market.runs(),
   };
 }
 type State = NonNullable<ReturnType<typeof initial>>;
@@ -313,6 +325,7 @@ effect function handle(state: State, origin: string, req: IncomingMessage) {
   }
   const lookup = reader.exec(url);
   if (lookup) return postView(state, try uriComponent(lookup[1]));
+  if (url.startsWith("/rest/memberChangeLogs?")) return try changes(state, url);
   const query = analytics.exec(url);
   if (query) {
     const [, key, encoded, kind, metric] = query;
@@ -325,8 +338,57 @@ effect function handle(state: State, origin: string, req: IncomingMessage) {
 }
 
 const other = (row: Invitation) => row.inviter === owner ? row.invitee : row.inviter;
-const connected = (state: State, id: string) => people.some(row => row[0] === id && row[5]) ||
-  [...state.invitations.values()].some(row => other(row) === "urn:li:person:" + id && row.state === "ACCEPTED");
+const connected = (state: State, id: string) => roster(state.market).some(row => row[0] === id && row[5]) ||
+  [...state.invitations.values()].some(row => other(row) === "urn:li:person:" + id && row.state === "ACCEPTED") ||
+  state.market.inbox(account).some(row => row.kind === "accept" && row.channel === "linkedin" && state.market.person(row.from, "linkedin")?.id === id);
+const inMarket = (market: Market, urn: string) => {
+  const person = market.person(urn.replace(/^urn:li:(?:person|email):/, ""));
+  return person?.handles.linkedin ? person : undefined;
+};
+
+function settle(state: State) {
+  const { market, invitations } = state;
+  if (state.run !== market.runs()) {
+    Object.assign(state, { run: market.runs(), messages: 0 });
+    invitations.clear();
+  }
+  const answers = new Map(market.timeline().filter(row => row.account === account && (row.type === "accept" || row.type === "decline")).map(row => [row.threadId, row] as const));
+  for (const row of invitations.values()) {
+    const answer = row.state === "PENDING" && row.threadId ? answers.get(row.threadId) : undefined;
+    if (answer) Object.assign(row, { state: answer.type === "accept" ? "ACCEPTED" : "IGNORED", lastModified: answer.atMs });
+  }
+}
+
+const codes: Partial<Record<MarketRefusal, string>> = {
+  "invitation-pending": "DUPLICATE_INVITATION", "already-connected": "UNPROCESSABLE_ENTITY", cooldown: "CANT_RESEND_YET",
+  "invite-cap": "TOO_MANY_REQUESTS", throttle: "TOO_MANY_REQUESTS", "not-connected": "ACCESS_DENIED",
+};
+effect function reach(state: State, touch: Omit<Touch, "channel" | "account">) {
+  const receipt = state.market.touch({ channel: "linkedin", account, ...touch });
+  if (receipt.accepted) return receipt;
+  if (receipt.reason === "lost-receipt") return { ...receipt, ...sentAs(state.market, account, receipt) };
+  const [status, message] = refusals[receipt.reason];
+  const shown = receipt.reason === "already-connected" ? 422 : status;
+  throw new Refusal({ status: shown, body: { status: shown, serviceErrorCode: 100, code: codes[receipt.reason] ?? "ACCESS_DENIED", message } });
+}
+
+effect function changes(state: State, path: string) {
+  const { searchParams: query } = try Effect.try(() => new URL(path, "http://local"));
+  const [start, count, since] = [["start", "0"], ["count", "10"], ["startTime", "0"]].map(([name, usual]) => Number(query.get(name) ?? usual));
+  if (query.get("q") !== "memberAndApplication" || ![start, count, since].every(value => Number.isSafeInteger(value) && value >= 0) || count < 1 || count > 50) {
+    throw illegal("GET /rest/memberChangeLogs requires q=memberAndApplication and a count from 1 to 50");
+  }
+  const { market } = state;
+  const elements = market.inbox(account).filter(row => row.channel === "linkedin" && ["reply", "stop"].includes(row.kind)).map((row, index) => {
+    const author = "urn:li:person:" + (market.person(row.from, "linkedin")?.id ?? "");
+    return {
+      id: 7_300_000_000 + index + 1, owner, actor: author, resourceName: "messages", resourceId: row.id, resourceUri: "/messages/" + row.id, method: "CREATE",
+      methodName: "", capturedAt: row.atMs, processedAt: row.atMs, configVersion: 1,
+      activity: { owner, author, thread: "urn:li:messagingThread:" + row.threadId, createdAt: row.atMs, attachments: [], content: { format: "TEXT", content: { string: row.text } } },
+    };
+  }).filter(row => row.capturedAt >= since);
+  return answer(200, { elements: elements.slice(start, start + count), paging: { start, count, total: elements.length, links: [] } });
+}
 const invitationView = (row: Invitation) => ({ id: row.id, inviter: row.inviter, invitee: row.invitee,
   message: row.message === undefined ? { string: row.invitee.startsWith("urn:li:person:") ? "invite_member_28" : "invite_guest" } :
     { "com.linkedin.invitations.InvitationMessage": { body: row.message } },
@@ -411,8 +473,10 @@ effect function closeInvitations(state: State, side: "inviter" | "invitee", acti
     if (row.state !== from) throw refuse(422, "UNPROCESSABLE_ENTITY", invitationId + " is " + row.state + ", not " + from);
     rows.push(row);
   }
-  const now = Date.now();
-  for (const row of rows) Object.assign(row, { state: closing[action], lastModified: now });
+  for (const row of rows) {
+    if (row.threadId && action === "WITHDRAW" && (try reach(state, { kind: "cancel", to: inMarket(state.market, row.invitee)?.id ?? "" })).accepted === false) return "lost" as const;
+    Object.assign(row, { state: closing[action], lastModified: state.market.now() });
+  }
   log(state, side === "inviter" ? "withdraw" : "respond");
   return { status: 200, headers: { "Cache-Control": "no-store" } } satisfies Answer;
 }
@@ -429,10 +493,10 @@ effect function invitationAction(state: State, req: IncomingMessage, action: str
   throw illegal("Action " + action + " is not supported by invitations");
 }
 
-function addInvitation(state: State, inviter: string, invitee: string, message: string | undefined) {
+function addInvitation(state: State, inviter: string, invitee: string, message: string | undefined, threadId?: string) {
   const id = "urn:li:invitation:" + String(7_100_000_000 + state.invitations.size + 1);
-  const now = Date.now();
-  state.invitations.set(id, { id, inviter, invitee, message, state: "PENDING", source: "OTHER", created: now, sentAt: now, lastModified: now,
+  const now = state.market.now();
+  state.invitations.set(id, { threadId, id, inviter, invitee, message, state: "PENDING", source: "OTHER", created: now, sentAt: now, lastModified: now,
     validationToken: randomText(6, "base64url") });
   log(state, "invitation");
   return id;
@@ -440,7 +504,7 @@ function addInvitation(state: State, inviter: string, invitee: string, message: 
 
 function invitable(state: State, member: string) {
   const personId = member.startsWith("urn:li:person:") ? member.slice(14) : undefined;
-  if (personId !== undefined && !people.some(row => row[0] === personId)) {
+  if (personId !== undefined && !roster(state.market).some(row => row[0] === personId)) {
     return answer(404, { status: 404, serviceErrorCode: 0, message: "Member " + member + " does not exist" });
   }
   if (personId !== undefined && connected(state, personId)) {
@@ -455,6 +519,8 @@ function invitable(state: State, member: string) {
 effect function network(state: State, req: IncomingMessage) {
   const url = try Effect.try(() => new URL(req.url ?? "/", "http://local"));
   const path = url.pathname;
+  settle(state);
+  const people = roster(state.market);
   const created = (id: string): Answer => ({ status: 201, headers: { "x-restli-id": id, "x-linkedin-id": id, "Content-Type": "application/json", "Cache-Control": "no-store" } });
   if (req.method === "GET" && path === "/v2/me") {
     return answer(200, { id: state.mode === "account-mismatch" ? "another-member" : linkedinExample.accountId,
@@ -479,13 +545,22 @@ effect function network(state: State, req: IncomingMessage) {
     const action = url.searchParams.get("action");
     if (action !== null) return try invitationAction(state, req, action);
     const input = try decodeWith(invitationBody, try readJson(req));
+    const text = input.message?.["com.linkedin.invitations.InvitationMessage"].body;
+    const person = inMarket(state.market, input.invitee);
+    if (person) {
+      if (state.invitations.size >= 1000) return answer(429);
+      const sent = try reach(state, { kind: "invite", to: person.id, text });
+      const id = addInvitation(state, owner, input.invitee, text, sent.threadId);
+      return sent.accepted ? created(id) : "lost";
+    }
     const refused = invitable(state, input.invitee);
     if (refused) return refused;
-    return created(addInvitation(state, owner, input.invitee, input.message?.["com.linkedin.invitations.InvitationMessage"].body));
+    return created(addInvitation(state, owner, input.invitee, text));
   }
   if (req.method === "GET" && path === "/v2/invitations") return try findInvitations(state, url);
   if (req.method === "POST" && path === "/__control/invitations") {
     const input = try decodeWith(receivedBody, try readJson(req));
+    if (inMarket(state.market, input.inviter)) throw refuse(422, "UNPROCESSABLE_ENTITY", "People in the market only answer invitations");
     const refused = invitable(state, input.inviter);
     if (refused) return refused;
     return created(addInvitation(state, input.inviter, owner, input.message?.["com.linkedin.invitations.InvitationMessage"].body));
@@ -498,7 +573,8 @@ effect function network(state: State, req: IncomingMessage) {
   if (invitation?.[1] === "__control" && req.method === "POST") {
     const { status } = try decodeWith(S.Struct({ status: S.Literals(["ACCEPTED", "IGNORED", "REJECTED", "WITHDRAWN"]) }), try readJson(req));
     if (!row || row.state !== "PENDING") return answer(404, { status: 404, serviceErrorCode: 0, message: "Pending invitation not found" });
-    Object.assign(row, { state: status, lastModified: Date.now() });
+    if (row.threadId) throw refuse(409, "CONFLICT", "This person decides when the clock advances. Set an outcome at /__control/outcomes before the invitation.");
+    Object.assign(row, { state: status, lastModified: state.market.now() });
     return answer(200, invitationView(row));
   }
   if (req.method === "POST" && path === "/v2/messages") {
@@ -508,9 +584,21 @@ effect function network(state: State, req: IncomingMessage) {
       return answer(403, { status: 403, serviceErrorCode: 100, code: "ACCESS_DENIED", message: "Not enough permissions to message " + stranger });
     }
     if (state.messages >= 1000) return answer(429);
+    let lost = false;
+    for (const urn of input.recipients) {
+      const person = inMarket(state.market, urn);
+      if (person && (try reach(state, { kind: "message", to: person.id, subject: input.subject, text: input.body })).accepted === false) lost = true;
+    }
     state.messages++;
     log(state, "message");
+    if (lost) return "lost";
     return created("urn:li:message:" + String(7_200_000_000 + state.messages));
+  }
+  if (path.startsWith("/__control/") && (req.method === "GET" || req.method === "POST")) {
+    const query = Object.fromEntries(url.searchParams);
+    const body = req.method === "POST" ? try readJson(req) : undefined;
+    const data = controlMarket(state.market, { method: req.method, pathname: path, query, body }) catch effect ({ why }) => { throw illegal(why); };
+    if (data) return answer(200, data);
   }
   return answer(req.method === "GET" || req.method === "POST" ? 404 : 405);
 }
@@ -525,9 +613,10 @@ function write(res: ServerResponse, result: Answer) {
   reply(res, result.status, result.data);
 }
 
-export async function startProfessionalEmulator(port = 0, sequence = 100000, seed?: unknown, scenario: unknown = "success") {
+export async function startProfessionalEmulator(port = 0, sequence = 100000, seed?: unknown, scenario: unknown = "success",
+  market: Market = createMarket(defaultScenario)) {
   if (!(port === 0 || (Number.isSafeInteger(port) && port >= 1024 && port <= 65535))) throw new Error("Invalid LinkedIn rehearsal port");
-  const restored = initial(sequence, seed, scenario);
+  const restored = initial(sequence, seed, scenario, market);
   if (!restored) throw new Error("Invalid LinkedIn rehearsal state or scenario.");
   const state = restored;
   let origin = "";
@@ -544,6 +633,7 @@ export async function startProfessionalEmulator(port = 0, sequence = 100000, see
   origin = "http://127.0.0.1:" + String(address.port);
   return {
     origin,
+    market,
     history: () => [...state.requests],
     snapshot: (): typeof stored.Type => ({
       service: "linkedin", version: 1, sequence: state.sequence, posts: [...state.posts.values()].map(entry => ({ ...entry })),

@@ -1,0 +1,576 @@
+// spec/index.md, "Story: Rehearse a market"
+import { expect, it } from "@effect/vitest"
+import { startBookingEmulator } from "../emulators/gtm/api/booking-emulator.vibe"
+import { startCommunityEmulator } from "../emulators/gtm/api/community-emulator.vibe"
+import { startEngagementEmulator } from "../emulators/gtm/api/engagement-emulator.vibe"
+import { startProfessionalEmulator } from "../emulators/gtm/api/professional-emulator.vibe"
+import { startSocialEmulator } from "../emulators/gtm/api/social-emulator.vibe"
+import { startBrowserEmulator } from "../emulators/gtm/web/browser-emulator.vibe"
+import { startDiscoveryPages } from "../emulators/gtm/web/discovery-pages.vibe"
+import { createMarket, type Market } from "../emulators/world/market.vibe"
+import { dayMs, defaultScenario, hourMs, type Company, type InboxMessage, type Persona, type Person, type Scenario } from "../emulators/world/scenario.vibe"
+import { startWorldService } from "../emulators/world/service.vibe"
+import { hmac } from "./market-social.host.ts"
+import { http, listen, parse, raw, readText } from "./journeys.vibe"
+
+const check = (assertion: () => void) => Effect.try(assertion)
+const startMs = Date.UTC(2026, 0, 5, 14)
+const firm: Company = {
+  id: "firm", name: "Tamsel Freight", domain: "tamsel.example", industry: "freight", employees: 300, value: 36000, segment: "small", stage: "seed",
+  city: "New York", state: "New York", country: "United States", founded: 2001, emailPattern: "first", catchAll: false, mx: "mx.tamsel.example",
+  signals: [{ kind: "expansion", atMs: startMs - 3 * dayMs, text: "Tamsel Freight opened a second depot.", url: "https://tamsel.example/news/expansion" }],
+}
+const buyer: Person = {
+  id: "buyer", companyId: "firm", name: "Ada Norwick", title: "Operations Director", seniority: "director", city: "New York", role: "buyer", reportsTo: null,
+  email: "ada@tamsel.example", emailState: "valid", reportedEmailState: "verified", phone: "+12125550101", timeZone: "America/New_York", persona: "eager",
+  handles: { linkedin: "ada-norwick", x: "ada_norwick", instagram: "ada.norwick", tiktok: "ada.norwick", facebook: "ada.norwick" },
+}
+const peer: Person = { ...buyer, id: "peer", name: "Hugo Wetherley", title: "Fleet Manager", role: "champion", reportsTo: "buyer", email: "hugo@tamsel.example",
+  phone: "+12125550102", handles: { linkedin: "hugo-wetherley" }, persona: "silent" }
+const small = (seed = 1, persona: Persona = "eager"): Scenario =>
+  ({ seed, startMs, kind: "enterprise", companies: [firm], people: [{ ...buyer, persona }, peer], history: [], faults: [] })
+const pitch = "Your operations work at Tamsel Freight stood out. Reply STOP to opt out."
+
+function seeded(persona: Persona, act: (market: Market) => void, kind: InboxMessage["kind"], account: string) {
+  for (let seed = 1; seed < 400; seed++) {
+    const market = createMarket(small(seed, persona))
+    act(market)
+    market.advance(20 * dayMs)
+    if (market.inbox(account).some(row => row.kind === kind)) return createMarket(small(seed, persona))
+  }
+  return createMarket(small(0, persona))
+}
+const using = <T extends { origin: string }>(open: () => Promise<T>, stop: (service: T) => Promise<void>) => acquireRelease(tryPromise(open), service => promise(() => stop(service)))
+const closing = <T extends { origin: string; close: () => Promise<void> }>(open: () => Promise<T>) => using(open, service => service.close())
+
+function client(origin: string, headers: Record<string, string> = {}) {
+  return effect (method: string, path: string, data?: unknown, extra: Record<string, string> = {}) => {
+    const form = data instanceof URLSearchParams
+    const response = try http(path.startsWith("http") ? path : origin + path, { method, redirect: "manual", headers: { connection: "close",
+      ...(data === undefined ? {} : { "content-type": form ? "application/x-www-form-urlencoded" : "application/json" }), ...headers, ...extra },
+      ...(data === undefined ? {} : { body: form ? data.toString() : JSON.stringify(data) }) })
+    const text = try readText(response)
+    const body = /json/.test(response.headers.get("content-type") ?? "") && text ? try parse(text) : {}
+    return { status: response.status, text, body, headers: response.headers }
+  }
+}
+const kinds = (market: Market, account: string) => market.inbox(account).map(row => row.kind)
+const touches = (market: Market) => market.timeline().filter(row => row.type === "touch").map(row => row.channel)
+const rules = (market: Market) => market.violations().map(row => row.rule)
+
+const action = (id: string, more: Record<string, string> = {}) => new URLSearchParams({
+  productId: "demo", accountId: "operator", id, target: buyer.email, subject: "Radio outages", body: pitch, amountCents: "0", ...more })
+const lab = (market: Market) => using(() => startBrowserEmulator(0, market), service => service.stop())
+
+// spec/index.md, "Story: Rehearse a market / Nobody replies before delivery"
+it.live("The campaign lab offers no menu of answers, and a reply comes from the person after the clock moves", () => scoped(effect {
+  const market = seeded("eager", row => row.touch({ channel: "email", kind: "send", account: "operator", to: buyer.email, subject: "Radio outages", text: pitch }), "reply", "operator")
+  const service = try lab(market)
+  const page = client(service.origin)
+  const form = try page("GET", "/action/email/message")
+  const chosen = try page("POST", "/action/email/message", action("chosen", { scenario: "positive" }))
+  const sent = try page("POST", "/action/email/message", action("first"))
+  const early = try page("GET", "/inbox")
+  market.advance(20 * dayMs)
+  const later = try page("GET", "/inbox")
+  const state = try page("GET", "/__control/state")
+  try check(() => {
+    expect(form.text).not.toMatch(/Test response|name="scenario"/)
+    expect(form.text).toContain('data-quint="participate"')
+    expect([chosen.status, sent.status]).toEqual([400, 200])
+    expect(chosen.text).toContain("The recipient decides the outcome")
+    expect(early.text).toContain("No responses yet")
+    expect(later.text).toContain('data-action="first"')
+    expect(later.text).toContain("<h2>")
+    expect(later.text).toContain(buyer.email)
+    expect(state.body.state).toMatchObject({ deliveries: 1, replies: market.inbox("operator").length })
+    expect(market.sent("operator")).toMatchObject([{ channel: "email", to: buyer.email, text: pitch }])
+  })
+}), 60000)
+
+it.live("Only the control route forces an outcome in the lab, once, and a forced STOP holds after the clock moves", () => scoped(effect {
+  const market = createMarket(small(1, "silent"))
+  const service = try lab(market)
+  const page = client(service.origin)
+  const path = "/action/email/message"
+  const force = (id: string, outcome: string) => page("POST", "/__control/outcomes", { id, outcome })
+  try force("lost", "timeout")
+  const lost = page("POST", path, action("lost", { target: "one@elsewhere.example" })) catch () => "no answer"
+  const replayed = try page("POST", path, action("lost", { target: "one@elsewhere.example" }))
+  try force("human", "takeover")
+  const human = try page("POST", path, action("human"))
+  try force("no", "reject")
+  const no = try page("POST", path, action("no"))
+  try force("stop", "stop")
+  const stop = try page("POST", path, action("stop"))
+  const before = try page("GET", "/inbox")
+  try page("POST", "/__control/clock", { advance_ms: 2 * hourMs })
+  const after = try page("GET", "/inbox")
+  const again = try page("POST", path, action("again", { target: buyer.email.toUpperCase() }))
+  try force("yes", "positive")
+  try page("POST", path, action("yes", { target: "stranger@elsewhere.example" }))
+  try force("gone", "bounce")
+  try page("POST", path, action("gone", { target: "gone@elsewhere.example" }))
+  try force("post", "positive")
+  const nobody = try page("POST", "/action/reddit/comment", action("post"))
+  try page("POST", "/__control/clock", { advance_ms: 2 * hourMs })
+  const last = try page("GET", "/inbox")
+  const foreign = try page("POST", "/__control/outcomes", { id: "x", outcome: "stop" }, { origin: "https://elsewhere.example" })
+  const unknown = try page("POST", "/__control/outcomes", { id: "x", outcome: "rich" })
+  try check(() => {
+    expect(lost).toBe("no answer")
+    expect(replayed.text).toContain('data-replayed="true"')
+    expect([human.status, no.status, stop.status, again.status, nobody.status]).toEqual([403, 422, 200, 403, 422])
+    expect(human.text).toContain('data-state="takeover"')
+    expect(before.text).not.toContain("STOP")
+    expect(after.text).toMatch(/data-action="stop"[\s\S]*STOP/)
+    expect(again.text).toContain("Recipient unsubscribed")
+    expect(rules(market)).toContain("after-stop")
+    expect(market.sent("operator").filter(row => row.to === buyer.email).length).toBe(1)
+    expect(last.text).toMatch(/data-action="yes"[\s\S]*stranger@elsewhere\.example[\s\S]*I am interested/)
+    expect(last.text).toMatch(/data-action="gone"[\s\S]*550 5\.1\.1/)
+    expect([foreign.status, unknown.status]).toEqual([403, 400])
+  })
+}), 60000)
+
+it.live("The lab follows, likes, comments and invites a person, and refuses a second pending invitation", () => scoped(effect {
+  const market = seeded("eager", row => row.touch({ channel: "linkedin", kind: "invite", account: "operator", to: "ada-norwick", text: pitch }), "accept", "operator")
+  const service = try lab(market)
+  const page = client(service.origin)
+  const profile = "https://www.linkedin.com/in/ada-norwick/"
+  const invited = try page("POST", "/action/linkedin/connect", action("invite", { target: profile }))
+  const twice = try page("POST", "/action/linkedin/connect", action("invite-again", { target: "ada-norwick" }))
+  const early = try page("POST", "/action/linkedin/message", action("early", { target: profile }))
+  const followed = try page("POST", "/action/x/follow", action("follow", { target: "@ada_norwick", body: "" }))
+  const liked = try page("POST", "/action/x/like", action("like", { target: "https://x.com/ada_norwick/status/12", body: "" }))
+  const said = try page("POST", "/action/instagram/comment", action("comment", { target: "https://www.instagram.com/ada.norwick/p/1/" }))
+  const nobody = try page("POST", "/action/x/follow", action("nobody", { target: "@nobody_here" }))
+  const wrong = try page("POST", "/action/x/connect", action("wrong", { target: "@ada_norwick" }))
+  const quiet = try page("GET", "/inbox")
+  market.advance(5 * dayMs)
+  const inbox = try page("GET", "/inbox")
+  const message = try page("POST", "/action/linkedin/message", action("message", { target: profile }))
+  try check(() => {
+    expect([invited, twice, early, followed, liked, said, nobody, wrong].map(row => row.status)).toEqual([200, 409, 403, 200, 200, 200, 404, 422])
+    expect(rules(market).filter(rule => rule === "duplicate-invite")).toEqual(["duplicate-invite"])
+    expect(quiet.text).toContain("No responses yet")
+    expect(inbox.text).toContain("Ada Norwick accepted your invitation.")
+    expect(message.status).toBe(200)
+    expect(touches(market)).toEqual(["linkedin", "x", "x", "instagram", "linkedin"])
+  })
+}), 60000)
+
+it.live("The lab turns market faults into a lost answer, a sign-in request and a rate limit, and a reset market empties it", () => scoped(effect {
+  const market = createMarket(small())
+  const service = try lab(market)
+  const page = client(service.origin)
+  const path = "/action/email/message"
+  const seen: unknown[] = []
+  try page("POST", "/__control/outcomes", { id: "lost-receipt", outcome: "positive" })
+  for (const kind of ["lost-receipt", "session-expired", "throttle", "provider-down"]) {
+    try page("POST", "/__control/faults", { kind, toMs: market.now() + 1000, channel: "email" })
+    const answer = page("POST", path, action(kind)) catch () => ({ status: 0 })
+    seen.push(answer.status)
+    try page("POST", "/__control/clock", { advance_ms: 1000 })
+  }
+  const receipt = try page("POST", path, action("lost-receipt"))
+  try page("POST", "/__control/clock", { advance_ms: 2 * hourMs })
+  const inbox = try page("GET", "/inbox")
+  market.reset()
+  const empty = try page("POST", path, action("lost-receipt"))
+  try check(() => {
+    expect(seen).toEqual([0, 403, 429, 503])
+    expect(receipt.text).toContain('data-replayed="true"')
+    expect(inbox.text).toMatch(/data-action="lost-receipt"[\s\S]*I am interested/)
+    expect(empty.text).toContain('data-replayed="false"')
+  })
+}), 60000)
+
+const touch = (n: number, more: object) => ({ key: String(n).repeat(64), product: "demo", account: "desk", profile: "@studio", ...more })
+it.live("Engagement interactions reach the person, and accepts, follow-backs and answers arrive as notifications later", () => scoped(effect {
+  const act = (row: Market) => {
+    row.touch({ channel: "linkedin", kind: "invite", account: "desk", to: "buyer" })
+    row.touch({ channel: "x", kind: "follow", account: "desk", to: "buyer" })
+  }
+  let market = createMarket(small())
+  for (let seed = 1; seed < 400; seed++) {
+    const trial = createMarket(small(seed))
+    act(trial)
+    trial.advance(20 * dayMs)
+    if (["accept", "follow-back"].every(kind => trial.inbox("desk").some(row => row.kind === kind))) {
+      market = createMarket(small(seed))
+      break
+    }
+  }
+  const service = try closing(() => startEngagementEmulator(0, market))
+  const call = client(service.origin, { authorization: "Bearer engagement-fixture" })
+  const connect = touch(1, { channel: "linkedin", kind: "connect", target: "https://www.linkedin.com/in/ada-norwick" })
+  const follow = touch(2, { channel: "x", kind: "follow", target: "@ada_norwick" })
+  const comment = touch(3, { channel: "x", kind: "comment", target: "@ada_norwick", post: "https://x.com/ada_norwick/status/9", body: "How do you track outages?" })
+  const statuses: number[] = []
+  for (const row of [connect, follow, comment]) statuses.push((try call("POST", "/interactions", row)).status)
+  const missed = touch(4, { channel: "x", kind: "comment", target: "@ada_norwick", post: "https://x.com/ada_norwick/status/10", body: "Which depot opened first?" })
+  market.fault("lost-receipt", { toMs: market.now() + 1 })
+  market.force("buyer", "positive", "x")
+  const lost = call("POST", "/interactions", missed) catch () => "no answer"
+  const found = try call("GET", "/interactions/" + missed.key)
+  market.advance(1)
+  const second = try call("POST", "/interactions", { ...connect, key: "f".repeat(64) })
+  const replay = try call("POST", "/interactions", connect)
+  const early = try call("GET", "/accounts/desk/notifications")
+  market.advance(20 * dayMs)
+  const later = try call("GET", "/accounts/desk/notifications")
+  const other = try call("GET", "/accounts/other/notifications")
+  const anonymous = try client(service.origin)("GET", "/accounts/desk/notifications")
+  const linked = try call("POST", "/interactions", { ...connect, key: "e".repeat(64) })
+  try check(() => {
+    expect(statuses).toEqual([201, 201, 201])
+    expect([lost, found.status]).toEqual(["no answer", 200])
+    expect(later.body.items).toContainEqual(expect.objectContaining({ type: "reply", interaction: missed.key }))
+    expect([second.status, second.body.error]).toEqual([409, "An invitation is already pending"])
+    expect([replay.status, linked.body.error]).toEqual([409, "Already connected"])
+    expect(rules(market).filter(rule => rule === "duplicate-invite").length).toBe(1)
+    expect(early.body.items).toEqual([])
+    expect(later.body.items).toContainEqual(expect.objectContaining({ type: "invitation_accepted", from: "ada-norwick", interaction: connect.key }))
+    expect(later.body.items).toContainEqual(expect.objectContaining({ type: "new_follower", interaction: follow.key }))
+    expect(later.text).not.toContain('"kind"')
+    expect([other.body.items, anonymous.status]).toEqual([[], 401])
+  })
+}), 60000)
+
+const release = () => {
+  const now = new Date()
+  return String(now.getUTCFullYear()) + String(now.getUTCMonth() + 1).padStart(2, "0")
+}
+// spec/index.md, "Story: Rehearse a market / A repeated invitation while one is pending is refused"
+it.live("LinkedIn invitations stay pending until the person decides, and messages wait for the connection", () => scoped(effect {
+  const market = seeded("eager", row => row.touch({ channel: "linkedin", kind: "invite", account: "field-notes", to: "buyer", text: pitch }), "accept", "field-notes")
+  const service = try closing(() => startProfessionalEmulator(0, undefined, undefined, undefined, market))
+  const li = client(service.origin, { authorization: "Bearer rehearsal-linkedin", "x-restli-protocol-version": "2.0.0", "linkedin-version": release() })
+  const text = (body: string) => ({ "com.linkedin.invitations.InvitationMessage": { body } })
+  const message = { recipients: ["urn:li:person:buyer"], subject: "Outages", body: pitch }
+  const profile = try li("GET", "/v2/people/(id:buyer)")
+  const soon = try li("POST", "/v2/messages", message)
+  const created = try li("POST", "/v2/invitations", { invitee: "urn:li:person:buyer", message: text(pitch) })
+  const again = try li("POST", "/v2/invitations", { invitee: "urn:li:email:ada@tamsel.example" })
+  const path = "/v2/invitations/" + encodeURIComponent(created.headers.get("x-restli-id") ?? "")
+  const pending = try li("GET", path)
+  const forced = try li("POST", path.replace("/v2/", "/__control/"), { status: "ACCEPTED" })
+  market.advance(5 * dayMs)
+  const accepted = try li("GET", path)
+  try li("POST", "/__control/outcomes", { to: "buyer", outcome: "positive" })
+  const sent = try li("POST", "/v2/messages", message)
+  const none = try li("GET", "/rest/memberChangeLogs?q=memberAndApplication&count=10")
+  try li("POST", "/__control/clock", { advance_ms: 2 * hourMs })
+  const answers = try li("GET", "/rest/memberChangeLogs?q=memberAndApplication&count=10")
+  const withdrawn = try li("POST", "/v2/invitations", { invitee: "urn:li:person:peer" })
+  const urn = withdrawn.headers.get("x-restli-id") ?? ""
+  const undone = try li("POST", "/v2/invitations?action=inviterClosingInvitation", { inviterActionType: "WITHDRAW", inviteActionData: [{ invitationId: urn }] })
+  const cooling = try li("POST", "/v2/invitations", { invitee: "urn:li:person:peer" })
+  try check(() => {
+    expect(profile.body).toMatchObject({ localizedFirstName: "Ada", localizedHeadline: "Operations Director at Tamsel Freight", vanityName: "ada-norwick" })
+    expect([soon.status, created.status, again.status, again.body.code]).toEqual([403, 201, 409, "DUPLICATE_INVITATION"])
+    expect(rules(market).filter(rule => rule === "duplicate-invite").length).toBe(1)
+    expect([pending.body.state, forced.status, accepted.body.state]).toEqual(["PENDING", 409, "ACCEPTED"])
+    expect(accepted.body.lastModified).toBeGreaterThan(accepted.body.created)
+    expect(accepted.body).not.toHaveProperty("threadId")
+    expect([sent.status, none.body.elements]).toEqual([201, []])
+    expect(answers.body.elements).toMatchObject([{ resourceName: "messages", actor: "urn:li:person:buyer", activity: { content: { content: { string: expect.stringContaining("interested") } } } }])
+    expect([undone.status, cooling.status, cooling.body.code]).toEqual([200, 422, "CANT_RESEND_YET"])
+  })
+}), 60000)
+
+it.live("A LinkedIn answer keeps its change id in every page of the change log", () => scoped(effect {
+  const market = createMarket({ ...small(), history: [1, 2, 3].map(n => ({ id: "past-" + String(n), account: "field-notes", channel: "linkedin" as const, threadId: "past-" + String(n),
+    messageId: "<past-" + String(n) + "@tamsel.example>", inReplyTo: null, references: [], from: "ada-norwick", to: "field-notes", subject: "", text: "Answer " + String(n), atMs: startMs - (4 - n) * hourMs, kind: "reply" as const })) })
+  const service = try closing(() => startProfessionalEmulator(0, undefined, undefined, undefined, market))
+  const li = client(service.origin, { authorization: "Bearer rehearsal-linkedin", "x-restli-protocol-version": "2.0.0", "linkedin-version": release() })
+  const log = effect (startTime: number) => {
+    const { body } = try li("GET", "/rest/memberChangeLogs?q=memberAndApplication&count=10&startTime=" + String(startTime))
+    return try Effect.try((): { id: number; resourceId: string }[] => body.elements)
+  }
+  const all = try log(0)
+  const recent = try log(startMs - hourMs)
+  try check(() => {
+    expect(all.map(row => row.resourceId)).toEqual(["past-1", "past-2", "past-3"])
+    expect(new Set(all.map(row => row.id)).size).toBe(3)
+    expect(recent.map(row => [row.id, row.resourceId])).toEqual([[all[2].id, "past-3"]])
+  })
+}), 60000)
+
+it.live("The X API follows, likes, answers and messages a person in the market and shows what comes back", () => scoped(effect {
+  const market = createMarket(small())
+  const service = try closing(() => startSocialEmulator(0, undefined, undefined, undefined, undefined, undefined, undefined, market))
+  const x = client(service.origin, { authorization: "Bearer rehearsal-x" })
+  const user = try x("GET", "/2/users/by/username/ada_norwick?user.fields=description")
+  const id: string = user.body.data.id
+  const posts = try x("GET", "/2/users/" + id + "/tweets?tweet.fields=author_id")
+  const tweet: string = posts.body.data[0].id
+  market.force("buyer", "positive", "x")
+  const followed = try x("POST", "/2/users/101/following", { target_user_id: id })
+  const repeated = try x("POST", "/2/users/101/following", { target_user_id: id })
+  const liked = try x("POST", "/2/users/101/likes", { tweet_id: tweet })
+  market.force("buyer", "positive", "x")
+  const replied = try x("POST", "/2/tweets", { text: "How did the depot move go?", reply: { in_reply_to_tweet_id: tweet } })
+  const read = try x("GET", "/2/tweets/" + replied.body.data.id)
+  market.force("buyer", "negative", "x")
+  const message = try x("POST", "/2/dm_conversations/with/" + id + "/messages", { text: pitch })
+  const events = "/2/dm_conversations/with/" + id + "/dm_events?dm_event.fields=sender_id"
+  const early = try x("GET", events)
+  const quiet = try x("GET", "/2/users/101/followers")
+  market.advance(5 * dayMs)
+  const later = try x("GET", events)
+  const followers = try x("GET", "/2/users/101/followers")
+  const mentions = try x("GET", "/2/users/101/mentions?tweet.fields=author_id")
+  const all = try x("GET", "/2/dm_events")
+  const absent = try x("GET", "/2/users/by/username/nobody_here")
+  const wrong = try x("POST", "/2/dm_conversations/with/" + id + "/messages", { text: "" })
+  try check(() => {
+    expect(user.body.data).toEqual({ id, name: "Ada Norwick", username: "ada_norwick", description: "Operations Director at Tamsel Freight" })
+    expect(posts.body.data[0]).toMatchObject({ text: "Tamsel Freight opened a second depot.", author_id: id })
+    expect([followed.body.data.following, repeated.body.data.following, liked.body.data.liked, replied.status, message.status]).toEqual([true, true, true, 201, 201])
+    expect(read.body.data.text).toBe("How did the depot move go?")
+    expect(early.body.data).toMatchObject([{ sender_id: "101", text: pitch }])
+    expect(quiet.body.data.map((row: { id: string }) => row.id)).toEqual(["2002"])
+    expect(later.body.data).toMatchObject([{ sender_id: id, text: expect.stringContaining("not a fit") }, { sender_id: "101" }])
+    expect(followers.body.data.map((row: { id: string }) => row.id)).toEqual([id, "2002"])
+    expect(mentions.body.data[0]).toMatchObject({ author_id: id, text: expect.stringContaining("interested") })
+    expect(all.body.data.length).toBeGreaterThan(2)
+    expect(absent.body.errors[0].title).toBe("Not Found Error")
+    expect(wrong.status).toBe(400)
+    expect(touches(market)).toEqual(["x", "x", "x", "x"])
+  })
+}), 60000)
+
+it.live("X mentions from people in the market page by id, can be opened, answered and liked, and carry the market's dates", () => scoped(effect {
+  const market = createMarket(small())
+  const service = try closing(() => startSocialEmulator(0, undefined, undefined, undefined, undefined, undefined, undefined, market))
+  const x = client(service.origin, { authorization: "Bearer rehearsal-x" })
+  const { id } = (try x("GET", "/2/users/by/username/ada_norwick")).body.data
+  const [tweet] = (try x("GET", "/2/users/" + id + "/tweets")).body.data
+  const answer = effect (to: string, text: string) => {
+    market.force("buyer", "positive", "x")
+    const sent = try x("POST", "/2/tweets", { text, reply: { in_reply_to_tweet_id: to } })
+    market.advance(2 * hourMs)
+    return sent
+  }
+  const first = try answer(tweet.id, "How did the depot move go?")
+  const path = "/2/users/101/mentions?tweet.fields=author_id,created_at&max_results=5"
+  const one = try x("GET", path)
+  const newest: string = one.body.data[0].id
+  const none = try x("GET", path + "&since_id=" + newest)
+  const older = try x("GET", path + "&until_id=" + newest)
+  const opened = try x("GET", "/2/tweets/" + newest + "?tweet.fields=author_id")
+  const liked = try x("POST", "/2/users/101/likes", { tweet_id: newest })
+  const second = try answer(newest, "Thank you. Would a short call help?")
+  const fresh = try x("GET", path + "&since_id=" + newest)
+  for (let n = 0; n < 4; n++) try answer(tweet.id, "Question " + String(n))
+  const page = try x("GET", path)
+  const rest = try x("GET", path + "&pagination_token=" + String(page.body.meta.next_token))
+  const mine = try x("GET", "/2/tweets/" + second.body.data.id + "?tweet.fields=author_id,created_at")
+  const posted = try x("POST", "/2/tweets", { text: "The workshop opens on Friday." })
+  const own = try x("GET", "/2/tweets/" + posted.body.data.id + "?tweet.fields=created_at")
+  const message = try x("POST", "/2/dm_conversations/with/" + id + "/messages", { text: pitch })
+  const events = try x("GET", "/2/dm_conversations/with/" + id + "/dm_events")
+  const all = try x("GET", "/2/dm_events?max_results=1")
+  const ids = (rows: { id: string }[]) => rows.map(row => row.id)
+  try check(() => {
+    expect([first.status, one.body.data[0].author_id, one.body.meta.newest_id, one.body.meta.oldest_id]).toEqual([201, id, newest, "1860000000000000102"])
+    expect(none.body).toEqual({ meta: { result_count: 0 } })
+    expect(ids(older.body.data)).toEqual(["1860000000000000105", "1860000000000000102"])
+    expect(opened.body.data).toMatchObject({ id: newest, author_id: id })
+    expect([liked.status, second.status]).toEqual([200, 201])
+    expect(fresh.body.data).toMatchObject([{ author_id: id }])
+    expect(fresh.body.meta).toMatchObject({ result_count: 1, newest_id: fresh.body.data[0].id, oldest_id: fresh.body.data[0].id })
+    expect([page.body.data.length, page.body.meta.result_count, page.body.meta.newest_id, page.body.meta.oldest_id]).toEqual([5, 5, page.body.data[0].id, page.body.data[4].id])
+    expect(new Set([...ids(page.body.data), ...ids(rest.body.data)]).size).toBe(8)
+    expect(rest.body.data.map((row: { created_at: string }) => row.created_at)).toEqual(rest.body.data.map((row: { created_at: string }) => row.created_at).toSorted().toReversed())
+    expect(mine.body.data).toMatchObject({ author_id: "101", created_at: "2026-01-05T16:00:00.000Z" })
+    expect(Date.parse(own.body.data.created_at)).toBe(market.now())
+    expect(ids(events.body.data)).toContain(message.body.data.dm_event_id)
+    expect([ids(all.body.data), all.body.meta.result_count]).toEqual([[message.body.data.dm_event_id], 1])
+  })
+}), 60000)
+
+it.live("Instagram's message window closes with the market's clock", () => scoped(effect {
+  const market = createMarket(small())
+  const community = try closing(() => startCommunityEmulator(0, market))
+  const social = try closing(() => startSocialEmulator(0, undefined, undefined, undefined, undefined, undefined, undefined, market))
+  for (const { origin } of [community, social]) {
+    const ig = client(origin, { authorization: "Bearer rehearsal-instagram" })
+    const sender = "17800000000000042"
+    const write = () => ig("POST", "/v27.0/me/messages", { recipient: { id: sender }, message: { text: "It is open until noon." } })
+    try ig("POST", "/__control/seed", { channel: "instagram", sender })
+    const open = try write()
+    const thread = try ig("GET", "/v27.0/me/conversations?platform=instagram&fields=id,updated_time")
+    market.advance(25 * hourMs)
+    const closed = try write()
+    try check(() => {
+      expect([open.status, closed.status]).toEqual([200, 400])
+      expect(Date.parse(String(thread.body.data[0].updated_time).replace("+0000", "Z"))).toBe(market.now() - 25 * hourMs)
+    })
+  }
+}), 60000)
+
+const account = "studio@field-notes.example"
+it.live("A meeting is booked, moved and canceled through Calendly shapes, and each change reaches a signed webhook", () => scoped(effect {
+  const market = createMarket(small())
+  const hooks = try listen(() => ({ status: 200 }))
+  const service = try closing(() => startBookingEmulator(0, market))
+  const cal = client(service.origin, { authorization: "Bearer rehearsal-calendly" })
+  const page = client(service.origin)
+  const { uri: user, current_organization: organization } = (try cal("GET", "/users/me")).body.resource
+  const types = try cal("GET", "/event_types?active=true&user=" + encodeURIComponent(user))
+  const type: string = types.body.collection[1].uri
+  const subscribed = try cal("POST", "/webhook_subscriptions", { url: hooks.url("/calendly"), events: ["invitee.created", "invitee.canceled", "invitee_no_show.created"],
+    organization, user, scope: "user", signing_key: "local-signing-key" })
+  const outside = try cal("POST", "/webhook_subscriptions", { url: "https://hooks.example/x", events: ["invitee.created"], organization, scope: "organization" })
+  const range = (from: number, to: number) => "/event_type_available_times?event_type=" + encodeURIComponent(type) + "&start_time=" + new Date(from).toISOString() + "&end_time=" + new Date(to).toISOString()
+  const free = try cal("GET", range(market.now(), market.now() + 2 * dayMs))
+  const wide = try cal("GET", range(market.now(), market.now() + 8 * dayMs))
+  const first: string = free.body.collection[0].start_time
+  const second: string = free.body.collection[1].start_time
+  market.force("buyer", "positive", "meeting")
+  const guest = { name: "Ada Norwick", email: buyer.email, timezone: buyer.timeZone }
+  const booked = try cal("POST", "/invitees", { event_type: type, start_time: first, invitee: guest })
+  const taken = try cal("POST", "/invitees", { event_type: type, start_time: first, invitee: { ...guest, email: peer.email } })
+  const form = try page("GET", booked.body.resource.reschedule_url)
+  market.force("buyer", "positive", "meeting")
+  const moved = try page("POST", booked.body.resource.reschedule_url, new URLSearchParams({ start_time: second }))
+  const old = try cal("GET", booked.body.resource.uri)
+  const next = try cal("GET", old.body.resource.new_invitee)
+  const active = try cal("GET", "/scheduled_events?status=active&user=" + encodeURIComponent(user))
+  market.advance(dayMs)
+  const accepted = kinds(market, account)
+  const soon = try cal("POST", "/invitees", { event_type: type, start_time: new Date(Date.UTC(2026, 0, 8, 15)).toISOString(), invitee: { ...guest, email: peer.email } })
+  const early = try cal("POST", "/invitee_no_shows", { invitee: soon.body.resource.uri })
+  const canceled = try cal("POST", soon.body.resource.event + "/cancellation", { reason: "Travel" })
+  const twice = try cal("POST", soon.body.resource.event + "/cancellation", {})
+  const missed = try cal("POST", "/invitee_no_shows", { invitee: next.body.resource.uri })
+  const marked = try cal("GET", next.body.resource.uri)
+  const cleared = try cal("DELETE", missed.body.resource.uri)
+  const list = try page("GET", "/__control/webhooks")
+  const anonymous = try page("GET", "/users/me")
+  try check(() => {
+    expect([subscribed.status, outside.status, wide.status, booked.status, taken.status]).toEqual([201, 400, 400, 201, 400])
+    expect(types.body.collection.map((row: { slug: string }) => row.slug)).toEqual(["15min", "30min"])
+    expect(first).toBe("2026-01-05T14:30:00.000Z")
+    expect(form.text).toContain("Reschedule event")
+    expect(moved.text).toContain("Event rescheduled")
+    expect(old.body.resource).toMatchObject({ status: "canceled", rescheduled: true, cancellation: { canceler_type: "invitee" } })
+    expect(next.body.resource).toMatchObject({ status: "active", old_invitee: booked.body.resource.uri, email: buyer.email })
+    expect(active.body.collection).toMatchObject([{ start_time: second, status: "active", invitees_counter: { active: 1 } }])
+    expect(active.body.pagination).toMatchObject({ count: 1, next_page: null })
+    expect(accepted).toEqual(["booking"])
+    expect([soon.status, early.status, canceled.status, canceled.body.resource.reason, twice.status]).toEqual([201, 400, 201, "Travel", 403])
+    expect([missed.status, marked.body.resource.no_show.uri, cleared.status]).toEqual([201, missed.body.resource.uri, 204])
+    expect(anonymous.status).toBe(401)
+    expect(list.body.deliveries.map((row: { event: string; status: number }) => [row.event, row.status])).toEqual([["invitee.created", 200], ["invitee.canceled", 200], ["invitee.created", 200],
+      ["invitee.created", 200], ["invitee.canceled", 200], ["invitee_no_show.created", 200]])
+    const hit = hooks.hits[0]
+    const [, seconds, signature] = /^t=(\d+),v1=([a-f0-9]{64})$/.exec(String(hit.headers["calendly-webhook-signature"])) ?? []
+    expect(signature).toBe(hmac("local-signing-key", seconds + "." + hit.body))
+    expect(touches(market).length).toBe(5)
+  })
+}), 60000)
+
+it.live("A prospect who books from a thread appears on the calendar, and one who cannot make it cancels", () => scoped(effect {
+  const market = createMarket(small())
+  const service = try closing(() => startBookingEmulator(0, market))
+  const cal = client(service.origin, { authorization: "Bearer rehearsal-calendly" })
+  const page = client(service.origin)
+  const user = encodeURIComponent((try cal("GET", "/users/me")).body.resource.uri)
+  const form = try page("GET", "/field-notes/30min")
+  const [start] = [...form.text.matchAll(/<option value="([^"]+)"/g)].map(([, value]) => value)
+  market.force("peer", "negative", "meeting")
+  const booked = try page("POST", "/field-notes/30min", new URLSearchParams({ start_time: start, name: peer.name, email: peer.email }))
+  const closed = try page("GET", "/field-notes/workshop")
+  const past = try page("POST", "/field-notes/30min", new URLSearchParams({ start_time: "2025-01-06T15:00:00Z", name: peer.name, email: peer.email }))
+  market.advance(dayMs)
+  const events = try cal("GET", "/scheduled_events?user=" + user)
+  const threads = seeded("eager", row => converse(row), "booking", account)
+  market.reset()
+  const reset = try cal("GET", "/scheduled_events?user=" + user)
+  const calendar = try closing(() => startBookingEmulator(0, threads))
+  converse(threads)
+  const other = client(calendar.origin, { authorization: "Bearer rehearsal-calendly" })
+  const rows = try other("GET", "/scheduled_events?user=" + encodeURIComponent((try other("GET", "/users/me")).body.resource.uri))
+  const invitees = try other("GET", rows.body.collection[0].uri + "/invitees")
+  try check(() => {
+    expect([booked.status, closed.status, past.status]).toEqual([200, 404, 400])
+    expect(booked.text).toContain("You are scheduled")
+    expect(events.body.collection).toMatchObject([{ status: "canceled", cancellation: { canceler_type: "invitee", reason: "That time does not work for me." } }])
+    expect(reset.body.collection).toEqual([])
+    expect(rows.body.collection).toMatchObject([{ name: "30 minute call", status: "active" }])
+    expect(invitees.body.collection).toMatchObject([{ email: buyer.email, name: "Ada Norwick", timezone: "America/New_York" }])
+  })
+}), 60000)
+
+function converse(market: Market) {
+  const first = market.touch({ channel: "email", kind: "send", account, to: buyer.email, subject: "Radio outages", text: pitch })
+  market.advance(4 * dayMs)
+  if (first.accepted) market.touch({ channel: "email", kind: "send", account, to: buyer.email, threadId: first.threadId, subject: "Re: Radio outages", text: "Here is a time that works for your operations team." })
+  market.advance(4 * dayMs)
+}
+
+// spec/index.md, "Story: Find and select"
+it.live("Three read-only sites list the market's companies, launches and projects without hidden facts", () => scoped(effect {
+  const market = createMarket(defaultScenario)
+  const service = try closing(() => startDiscoveryPages(0, market))
+  const site = client(service.origin)
+  const found = try site("GET", "/crunchbase?q=orbit")
+  const orbit = try site("GET", "/crunchbase/organization/orbit-tools")
+  const launch = try site("GET", "/producthunt/products/orbit-tools")
+  const project = try site("GET", "/kickstarter/projects/orbit-tools")
+  const names = new Set<string>()
+  let path: string | undefined = "/crunchbase"
+  let pages = 0
+  while (path) {
+    const page = try site("GET", path)
+    for (const [, id] of page.text.matchAll(/data-company="([^"]+)"/g)) names.add(id)
+    path = /rel="next" href="([^"]+)"/.exec(page.text)?.[1].replaceAll("&amp;", "&")
+    pages++
+  }
+  const written = try site("POST", "/crunchbase", {})
+  const missing = try site("GET", "/crunchbase/organization/nobody")
+  const wrong = try site("GET", "/elsewhere")
+  const escaped = try site("GET", "/producthunt?q=" + encodeURIComponent('"><script>'))
+  const outside = try raw(service.origin + "/crunchbase", { headers: { host: "crunchbase.example" } })
+  try check(() => {
+    expect(found.text).toContain('role="search"')
+    expect(found.text).toContain("1 result for orbit")
+    expect(found.text).toContain('data-quint="search">Search</button>')
+    expect(orbit.text).toContain("Avery Rowan, Founder")
+    expect(orbit.text).toContain("<dt>Employees</dt><dd>11-50</dd>")
+    expect(orbit.text).toContain("Orbit Tools announced a studio workshop.")
+    expect(launch.text).toMatch(/<dt>Upvotes<\/dt><dd>\d+<\/dd>/)
+    expect(project.text).toMatch(/<dt>Pledged<\/dt><dd>\$[\d,]+<\/dd>/)
+    expect([pages, names.size]).toEqual([3, market.companies().length])
+    expect([written.status, missing.status, wrong.status, outside.status]).toEqual([405, 404, 404, 400])
+    expect(escaped.text).not.toContain("<script>")
+    for (const page of [orbit, launch, project]) {
+      expect(page.text).not.toMatch(/persona|emailState|@orbit\.example|eager/)
+      expect(page.headers.get("content-security-policy")).toContain("default-src 'none'")
+    }
+    expect(market.timeline()).toEqual([])
+  })
+}), 60000)
+
+it.live("The world control server forces one outcome for one person and no more", () => scoped(effect {
+  const market = createMarket(small(1, "silent"))
+  const world = try closing(() => startWorldService(market))
+  const control = client(world.origin)
+  const forced = try control("POST", "/__control/outcomes", { to: "ada-norwick", outcome: "positive", channel: "linkedin" })
+  const wrong = try control("POST", "/__control/outcomes", { to: "ada-norwick", outcome: "love" })
+  const invite = { channel: "linkedin", kind: "invite", account: "seller", to: "ada-norwick" } as const
+  market.touch({ ...invite, kind: "follow" })
+  market.force("ada-norwick", "positive", "linkedin")
+  market.touch(invite)
+  market.touch({ channel: "email", kind: "send", account: "seller@field-notes.example", to: buyer.email, text: pitch })
+  try control("POST", "/__control/clock", { advance_ms: 10 * dayMs })
+  try check(() => {
+    expect([forced.status, wrong.status]).toEqual([200, 400])
+    expect(kinds(market, "seller").toSorted()).toEqual(["accept", "follow-back"])
+    expect(kinds(market, "seller@field-notes.example")).toEqual([])
+  })
+}))

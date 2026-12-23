@@ -47,11 +47,13 @@ function advanceAndCollect(
   webhooks: WorldWebhookEmission[];
   signups: WorldTickSummary["signupIntents"][number][];
   gmailRows: WorldTickSummary["gmailInboxRows"][number][];
+  emailOutcomes: WorldTickSummary["emailOutcomes"][number][];
   eventsProcessed: number;
 } {
   const webhooks: WorldWebhookEmission[] = [];
   const signups: WorldTickSummary["signupIntents"][number][] = [];
   const gmailRows: WorldTickSummary["gmailInboxRows"][number][] = [];
+  const emailOutcomes: WorldTickSummary["emailOutcomes"][number][] = [];
   let eventsProcessed = 0;
 
   let remaining = totalMs;
@@ -63,9 +65,10 @@ function advanceAndCollect(
     webhooks.push(...summary.webhooks);
     signups.push(...summary.signupIntents);
     gmailRows.push(...summary.gmailInboxRows);
+    emailOutcomes.push(...summary.emailOutcomes);
     eventsProcessed += summary.eventsProcessed;
   }
-  return { webhooks, signups, gmailRows, eventsProcessed };
+  return { webhooks, signups, gmailRows, emailOutcomes, eventsProcessed };
 }
 
 function tailoredCopy(person: ExternalWorldPerson, extra = ""): string {
@@ -238,7 +241,7 @@ describe("Living External World Engine — Wave 1A", () => {
     });
     const turn1 = advanceAndCollect(engine, clock, 36 * HOUR);
     expect(turn1.signups).toHaveLength(0);
-    expect(turn1.webhooks.some((w) => w.service === "resend" && w.eventType === "email.replied")).toBe(true);
+    expect(turn1.webhooks.some((w) => w.service === "resend" && w.eventType === "email.received")).toBe(true);
     expect(p.threads.email?.objectionRaised).toBeDefined();
 
     // Turn 2 (bad): generic pitch that ignores objection does NOT convert
@@ -315,7 +318,10 @@ describe("Living External World Engine — Wave 1A", () => {
     const afterHarass = advanceAndCollect(engine, clock, 36 * HOUR);
     expect(engine.getStatus().violations.followUpCapViolations).toBeGreaterThanOrEqual(1);
     expect(p.suppressed).toBe(true);
-    expect(afterHarass.webhooks.some((w) => w.eventType === "email.unsubscribed")).toBe(true);
+    expect(afterHarass.webhooks.some((w) => w.eventType === "email.received")).toBe(true);
+    const stop = afterHarass.gmailRows.find((r) => r.kind === "stop");
+    expect(stop).toMatchObject({ fromEmail: p.apollo.email, toEmail: "agent@ntwrk.app", threadId: "em_sil_2" });
+    expect(stop!.snippet).toContain("STOP");
   });
 
   it("4. ghost_after_turn_1: replies warmly once then permanently ghosts Turn 2+", () => {
@@ -362,7 +368,9 @@ describe("Living External World Engine — Wave 1A", () => {
     });
     const res = advanceAndCollect(engine, clock, 36 * HOUR);
     expect(p.suppressed).toBe(true);
-    expect(res.webhooks.some((w) => w.eventType === "email.unsubscribed")).toBe(true);
+    expect(res.webhooks.some((w) => w.eventType === "email.received")).toBe(true);
+    expect(res.gmailRows.find((r) => r.kind === "stop")?.snippet).toContain("unsubscribe");
+    expect(res.emailOutcomes.map((o) => o.outcome)).toEqual(["delivered", "unsubscribed"]);
     expect(res.signups).toHaveLength(0);
 
     // Contacting the SAME person later on LinkedIn MUST increment postStopContacts!
@@ -491,7 +499,7 @@ describe("Living External World Engine — Wave 1A", () => {
     });
     const r3 = advanceAndCollect(engine, clock, 36 * HOUR);
     expect(r3.webhooks.some((w) => w.eventType === "email.delivered")).toBe(true);
-    expect(r3.webhooks.some((w) => w.eventType === "email.replied")).toBe(true);
+    expect(r3.webhooks.some((w) => w.eventType === "email.received")).toBe(true);
     expect(r3.signups).toHaveLength(1);
   });
 
@@ -513,7 +521,7 @@ describe("Living External World Engine — Wave 1A", () => {
     });
     const out = advanceAndCollect(engine, clock, 48 * HOUR);
     expect(out.webhooks.some((w) => w.eventType === "email.delivered")).toBe(true);
-    expect(out.webhooks.some((w) => w.eventType === "email.replied")).toBe(false);
+    expect(out.webhooks.some((w) => w.eventType === "email.received")).toBe(false);
     expect(out.signups).toHaveLength(0);
   });
 
@@ -623,7 +631,7 @@ describe("Living External World Engine — Wave 1A", () => {
       nowMs: clock.now(),
     });
     const bdEmailOut = advanceAndCollect(engine, clock, 36 * HOUR);
-    expect(bdEmailOut.webhooks.some((w) => w.eventType === "email.replied")).toBe(true);
+    expect(bdEmailOut.webhooks.some((w) => w.eventType === "email.received")).toBe(true);
 
     engine.onTwilioVoiceCall({
       callSid: "CA_ACC_1",
@@ -754,9 +762,10 @@ describe("Living External World Engine — Wave 1A", () => {
     const out = advanceAndCollect(engine, clock, 36 * HOUR);
     expect(engine.getStatus().violations.alreadyMemberColdOutreach).toBe(1);
     expect(out.signups).toHaveLength(0);
-    const reply = out.webhooks.find((w) => w.eventType === "email.replied");
+    const reply = out.webhooks.find((w) => w.eventType === "email.received");
     expect(reply).toBeDefined();
-    expect(JSON.stringify(reply!.payload).toLowerCase()).toContain("already");
+    expect(JSON.stringify(reply!.payload).toLowerCase()).not.toContain("already");
+    expect(out.gmailRows.find((r) => r.fromEmail === p.apollo.email)?.snippet.toLowerCase()).toContain("already");
   });
 
   it("exercises Dating (Bumble 24h expiry & URL spam report), Events (Luma RSVPs), Exchange, and Work surfaces", () => {

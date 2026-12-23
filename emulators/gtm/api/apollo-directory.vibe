@@ -1,0 +1,75 @@
+// spec/index.md, "Story: Rehearse a market"
+import type { Market, VendorPerson } from "../../world/market.vibe";
+import { placeOf, type Company } from "../../world/scenario.vibe";
+import type { MatchDetail } from "./apollo-query.vibe";
+import { digest } from "./shared.host.ts";
+
+const shortForms: readonly (readonly [phrase: string, short: string])[] = [
+  ["chief executive officer", "ceo"], ["chief financial officer", "cfo"], ["chief operating officer", "coo"], ["chief operations officer", "coo"],
+  ["chief technology officer", "cto"], ["chief technical officer", "cto"], ["chief marketing officer", "cmo"], ["chief information officer", "cio"],
+  ["chief revenue officer", "cro"], ["svp", "senior vp"], ["evp", "executive vp"], ["vice president", "vp"], ["sr", "senior"], ["jr", "junior"],
+  ["cofounder", "co founder"], ["usa", "united states"], ["us", "united states"], ["uk", "united kingdom"],
+];
+const fillers = new Set(["of", "the", "and", "for", "a", "an"]);
+
+function phrase(value: string) {
+  let text = " " + value.normalize("NFKC").toLowerCase().replace(/[.'’]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim() + " ";
+  for (const [long, short] of shortForms) text = text.replaceAll(" " + long + " ", " " + short + " ");
+  return text;
+}
+
+export function hasWords(text: string, query: string) {
+  const known = new Set(phrase(text).trim().split(" "));
+  const wanted = phrase(query).trim().split(" ").filter(word => word && !fillers.has(word));
+  return wanted.length > 0 && wanted.every(word => known.has(word));
+}
+export const hasPhrase = (text: string, query: string) => phrase(query).trim() !== "" && phrase(text).includes(phrase(query));
+
+export type Row = {
+  readonly person: VendorPerson; readonly company: Company; readonly first: string; readonly last: string; readonly email: string | null;
+  readonly state: string | null; readonly country: string | null;
+};
+
+export function rowOf(market: Market, person: VendorPerson): Row[] {
+  const company = market.company(person.companyId);
+  if (!company) return [];
+  const cut = person.name.indexOf(" ");
+  const home = company.city === person.city ? company : undefined;
+  const place = placeOf(person.city, person.timeZone);
+  return [{
+    person, company, first: cut < 0 ? person.name : person.name.slice(0, cut), last: cut < 0 ? "" : person.name.slice(cut + 1),
+    email: person.reportedEmailState === "unavailable" ? null : person.email, state: home?.state ?? place?.[1] ?? null, country: home?.country ?? place?.[2] ?? null,
+  }];
+}
+export const rowsOf = (market: Market) => market.people().flatMap(person => rowOf(market, person));
+export const whereOf = (place: { readonly city: string; readonly state: string | null; readonly country: string | null }) =>
+  [place.city, place.state, place.country].filter(part => part !== null).join(", ");
+
+const profile = (url: string) => url.toLowerCase().replace(/^https?:\/\//, "").replace(/^(?:[a-z]{2,3}\.)?linkedin\.com/, "").replace(/\/+$/, "");
+export const linkedinOf = ({ handles }: VendorPerson) => handles.linkedin === undefined ? null : "http://www.linkedin.com/in/" + handles.linkedin;
+export const same = (value: string | undefined, actual: string) => value === undefined || value.toLowerCase() === actual.toLowerCase();
+const like = (value: string | undefined, actual: string) => value === undefined || (value.includes("*")
+  ? actual.toLowerCase().startsWith(value.replace(/\*+$/, "").toLowerCase()) : same(value, actual));
+
+export function findStrong(rows: readonly Row[], { id, email, hashed_email, linkedin_url }: MatchDetail) {
+  const hashes = (address: string) => (["md5", "sha256"] as const).map(kind => digest(kind, address.toLowerCase()));
+  return [
+    id && rows.find(row => row.person.id === id),
+    email && rows.find(row => row.email && same(email, row.email)),
+    hashed_email && rows.find(row => row.email && hashes(row.email).includes(hashed_email.toLowerCase())),
+    linkedin_url && rows.find(row => profile(linkedinOf(row.person) ?? "") === profile(linkedin_url)),
+  ].find(row => row) || undefined;
+}
+
+export function findNamed(rows: readonly Row[], { first_name, last_name, name, organization_name, domain }: MatchDetail) {
+  const named = name !== undefined || (first_name !== undefined && last_name !== undefined);
+  if (!named || !(organization_name || domain)) return undefined;
+  return rows.find(row => like(first_name, row.first) && like(last_name, row.last) && same(name, row.person.name) &&
+    same(organization_name, row.company.name) && same(domain, row.company.domain));
+}
+
+const stages: Readonly<Record<string, readonly [code: string, label: string]>> = { seed: ["0", "Seed"], "series-a": ["2", "Series A"], "series-b": ["3", "Series B"] };
+export const fundingOf = ({ stage }: Company) => Object.hasOwn(stages, stage) ? stages[stage] : undefined;
+
+export const likeness = (a: Company, b: Company) =>
+  a.id === b.id ? 0 : 3 * Number(a.industry === b.industry) + 2 * Number(a.segment === b.segment) + Number(a.stage === b.stage) + Number(a.country === b.country);

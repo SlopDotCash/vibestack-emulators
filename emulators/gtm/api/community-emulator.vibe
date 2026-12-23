@@ -5,6 +5,8 @@ import { decode, parseJson, readBody, requireThat } from "./shared.vibe";
 import { closeServer, digest, encodeBase64, httpServer, jsonText, listen, randomText } from "./shared.host.ts";
 import { socialExamples } from "./social-fixtures.vibe";
 import { numberId, videoId } from "./social-ids.vibe";
+import { createMarket, type Market } from "../../world/market.vibe";
+import { defaultScenario } from "../../world/scenario.vibe";
 
 export interface CommunityPost {
   channel: "youtube" | "instagram";
@@ -32,6 +34,7 @@ type State = {
   messages: Message[];
   privateReplies: Set<string>;
   sequence: number;
+  readonly now: () => number;
 };
 
 const commentFields = "id,from,user,text,timestamp,media,hidden,parent_id,replies.limit(1){id}";
@@ -109,7 +112,7 @@ effect function fixture(state: State, channel: Channel, input: unknown) {
 
 function inbound(state: State, sender: string) {
   if (state.messages.length >= 1000) return 0;
-  state.messages.push({ id: messageId(state), igsid: sender, inbound: true, text: "Is the workshop still open?", at: Date.now() });
+  state.messages.push({ id: messageId(state), igsid: sender, inbound: true, text: "Is the workshop still open?", at: state.now() });
   return state.messages.filter(row => row.igsid === sender).length;
 }
 
@@ -269,10 +272,10 @@ effect function send(state: State, input: unknown) {
     igsid = recipient.id;
     const inbound = state.messages.filter(row => row.igsid === igsid && row.inbound).at(-1);
     if (!state.messages.some(row => row.igsid === igsid)) throw nobody;
-    if (!inbound || Date.now() - inbound.at > (tag ? 7 : 1) * 86_400_000) throw outside;
+    if (!inbound || state.now() - inbound.at > (tag ? 7 : 1) * 86_400_000) throw outside;
   }
   const id = messageId(state);
-  state.messages.push({ id, igsid, inbound: false, text: message.text, at: Date.now() });
+  state.messages.push({ id, igsid, inbound: false, text: message.text, at: state.now() });
   return { recipient_id: igsid, message_id: id };
 }
 
@@ -362,8 +365,11 @@ effect function handle(state: State, origin: string, req: IncomingMessage) {
   return answer(try reply(state, channel, snippet.parentId, snippet.textOriginal));
 }
 
-export function instagramInbox() {
-  const state: State = { posts: { youtube: new Map(), instagram: new Map() }, fixtures: new Set(), replies: [], messages: [], privateReplies: new Set(), sequence: 900000000000 };
+const emptyState = (now: () => number): State =>
+  ({ posts: { youtube: new Map(), instagram: new Map() }, fixtures: new Set(), replies: [], messages: [], privateReplies: new Set(), sequence: 900000000000, now });
+
+export function instagramInbox(now: () => number) {
+  const state = emptyState(now);
   return {
     route: (method: "GET" | "POST", url: URL, input: unknown) => instagram(state, method, url, input),
     seed: effect (input: unknown) => {
@@ -374,9 +380,9 @@ export function instagramInbox() {
   };
 }
 
-export async function startCommunityEmulator(port = 0) {
+export async function startCommunityEmulator(port = 0, market: Market = createMarket(defaultScenario)) {
   if (port !== 0 && (!Number.isSafeInteger(port) || port < 1024 || port > 65535)) throw new Error("Invalid community emulator port");
-  const state: State = { posts: { youtube: new Map(), instagram: new Map() }, fixtures: new Set(), replies: [], messages: [], privateReplies: new Set(), sequence: 900000000000 };
+  const state = emptyState(market.now);
   function seed(post: CommunityPost, rows: readonly CommunitySeed[]) {
     const { channel, accountId, receipt } = post;
     requireThat((channel === "youtube" || channel === "instagram") && accountId === socialExamples[channel].accountId &&
@@ -397,5 +403,5 @@ export async function startCommunityEmulator(port = 0) {
   if (!address || typeof address === "string") throw new Error("Missing rehearsal address");
   origin = "http://127.0.0.1:" + address.port;
   const close = () => closeServer(server);
-  return { origin, close, seed, replies };
+  return { origin, market, close, seed, replies };
 }

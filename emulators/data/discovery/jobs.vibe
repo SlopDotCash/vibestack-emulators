@@ -1,6 +1,7 @@
 import { numField, strField, jsonResponse, respond, decodeSegment } from "./http.vibe"
 import { seed, type Fixtures, type SeedJob } from "./fixtures.vibe"
 import { ashbyJob, buildHnAlgoliaSearchPayload, greenhouseJob, leverPosting } from "./wire.vibe"
+import { jsonText } from "../../text.host.ts"
 
 function matchesQuery(haystack: string, q: string): boolean {
   if (!q.trim()) return true;
@@ -211,7 +212,7 @@ export effect function jobRequest(method:string, url:URL, body:Record<string,unk
             jsonrpc: "2.0",
             id: rpcId,
             result: {
-              content: [{ type: "text", text: JSON.stringify(payload) }],
+              content: [{ type: "text", text: jsonText(payload) }],
               structuredContent: payload,
               ...payload,
             },
@@ -237,7 +238,7 @@ export effect function jobRequest(method:string, url:URL, body:Record<string,unk
             jsonrpc: "2.0",
             id: rpcId,
             result: {
-              content: [{ type: "text", text: JSON.stringify({ job: formatted }) }],
+              content: [{ type: "text", text: jsonText({ job: formatted }) }],
               structuredContent: { job: formatted },
               job: formatted,
             },
@@ -264,7 +265,7 @@ export effect function jobRequest(method:string, url:URL, body:Record<string,unk
           jsonrpc: "2.0",
           id: rpcId,
           result: {
-            content: [{ type: "text", text: JSON.stringify({ boards: list }) }],
+            content: [{ type: "text", text: jsonText({ boards: list }) }],
             boards: list,
           },
         });
@@ -281,7 +282,7 @@ export effect function jobRequest(method:string, url:URL, body:Record<string,unk
           jsonrpc: "2.0",
           id: rpcId,
           result: {
-            content: [{ type: "text", text: JSON.stringify({ jobs: changes, sinceIso }) }],
+            content: [{ type: "text", text: jsonText({ jobs: changes, sinceIso }) }],
             jobs: changes,
           },
         });

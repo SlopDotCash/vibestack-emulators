@@ -1,0 +1,429 @@
+// spec/index.md, "Story: Rehearse a market"
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Schema as S } from "effect";
+import { escapeHtml as html, parseRequest, sendHtml, sendJson, type ParsedRequest } from "vibestack/emulate";
+import { listenFixture } from "../../data/fixture-server.vibe";
+import { createMarket, hostZone, type Market } from "../../world/market.vibe";
+import { answerControl } from "../../world/service.vibe";
+import { dayMs, defaultScenario, hexOf, isLoopback, markOf } from "../../world/scenario.vibe";
+import { jsonText } from "./shared.host.ts";
+import { refusals, sentAs } from "./engagement-emulator.vibe";
+import { postHook, signed } from "./booking-emulator.host.ts";
+
+const minuteMs = 60_000;
+const hookEvents = ["invitee.created", "invitee.canceled", "invitee_no_show.created", "invitee_no_show.deleted"] as const;
+type HookEvent = typeof hookEvents[number];
+const uri = S.NonEmptyString.check(S.isMaxLength(400));
+const time = S.String.check(S.isPattern(/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/));
+const address = S.String.check(S.isMaxLength(254), S.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/));
+const inviteeBody = S.Struct({
+  event_type: uri, start_time: time, invitee: S.Struct({ name: S.NonEmptyString.check(S.isMaxLength(200)), email: address, timezone: S.optionalKey(S.NonEmptyString) }),
+});
+const cancelBody = S.Struct({ reason: S.optionalKey(S.String.check(S.isMaxLength(10_000))) });
+schema noShowBody { invitee: uri }
+const hookBody = S.Struct({
+  url: uri, events: S.Array(S.Literals(hookEvents)).check(S.isMinLength(1)), organization: uri, user: S.optionalKey(uri),
+  scope: S.Literals(["user", "organization"]), signing_key: S.optionalKey(S.NonEmptyString.check(S.isMaxLength(200))),
+});
+
+type Kind = { readonly id: string; readonly slug: string; readonly name: string; readonly minutes: number; readonly active: boolean };
+type Invitee = {
+  readonly id: string; readonly email: string; readonly name: string; readonly timezone: string; readonly createdMs: number; updatedMs: number;
+  old: string | null; next: string | null; rescheduled: boolean; noShow: { readonly id: string; readonly createdMs: number } | null;
+};
+type Meeting = {
+  readonly id: string; readonly kind: Kind; readonly startMs: number; readonly createdMs: number; updatedMs: number; readonly invitee: Invitee;
+  readonly threadId: string; canceled: { readonly by: "host" | "invitee"; readonly reason: string; readonly atMs: number } | null;
+};
+type Hook = typeof hookBody.Type & { readonly id: string; readonly createdMs: number };
+type Delivery = { readonly event: HookEvent; readonly url: string; readonly at: string; status: number };
+type Answer = { readonly status: number; readonly data: object };
+error Denied { answer: Answer }
+
+const kinds: readonly Kind[] = [
+  { id: "7b1f0000-0000-4000-8000-000000000015", slug: "15min", name: "15 minute introduction", minutes: 15, active: true },
+  { id: "7b1f0000-0000-4000-8000-000000000030", slug: "30min", name: "30 minute call", minutes: 30, active: true },
+  { id: "7b1f0000-0000-4000-8000-000000000060", slug: "workshop", name: "Workshop tour", minutes: 60, active: false },
+];
+const userId = "5a9e0000-0000-4000-8000-000000000001";
+const organizationId = "5a9e0000-0000-4000-8000-000000000002";
+const deny = (status: number, title: string, message: string, details?: readonly { parameter: string; message: string }[]) =>
+  new Denied({ answer: { status, data: { title, message, ...(details ? { details } : {}) } } });
+const missing = () => deny(404, "Resource Not Found", "The server could not find the requested resource.");
+const invalid = (parameter: string, message: string) => deny(400, "Invalid Argument", "The supplied parameters are invalid.", [{ parameter, message }]);
+const iso = (atMs: number) => new Date(atMs).toISOString();
+effect function read<T>(schema: S.Decoder<T>, input: unknown) {
+  return S.decodeUnknownEffect(schema, { onExcessProperty: "error" })(input) catch effect (cause) => { throw invalid("body", String(cause).slice(0, 300)); };
+}
+
+function createDesk(market: Market, account: string, origin: () => string) {
+  const fresh = () => ({ run: market.runs(), ids: 0, meetings: new Map<string, Meeting>(), hooks: new Map<string, Hook>(), read: new Set<string>(), deliveries: [] as Delivery[] });
+  let state = fresh();
+  const pending = new Set<Promise<void>>();
+  const user = () => origin() + "/users/" + userId;
+  const organization = () => origin() + "/organizations/" + organizationId;
+  const newId = () => {
+    const [a, b, c] = ["a", "b", "c"].map(part => hexOf(markOf(market.truth().seed, "booking", part, ++state.ids)));
+    return a + "-" + b.slice(0, 4) + "-4" + b.slice(5) + "-8" + c.slice(1, 4) + "-" + c.slice(4) + hexOf(state.ids);
+  };
+  const eventUri = (meeting: Meeting) => origin() + "/scheduled_events/" + meeting.id;
+  const inviteeUri = (meeting: Meeting) => eventUri(meeting) + "/invitees/" + meeting.invitee.id;
+  const cancellation = ({ canceled, invitee }: Meeting) => canceled
+    ? { canceled_by: canceled.by === "host" ? "Studio" : invitee.name, reason: canceled.reason || null, canceler_type: canceled.by, created_at: iso(canceled.atMs) } : undefined;
+
+  const kindView = (kind: Kind) => ({
+    uri: origin() + "/event_types/" + kind.id, name: kind.name, slug: kind.slug, active: kind.active, kind: "solo", type: "StandardEventType", duration: kind.minutes,
+    scheduling_url: origin() + "/field-notes/" + kind.slug, booking_method: "instant", color: "#0069ff", description_plain: null, description_html: null, internal_note: null,
+    pooling_type: null, secret: false, deleted_at: null, admin_managed: false, custom_questions: [], profile: { type: "User", name: "Studio", owner: user() },
+    created_at: iso(Date.UTC(2025, 0, 6)), updated_at: iso(Date.UTC(2025, 0, 6)),
+  });
+  const eventView = (meeting: Meeting) => ({
+    uri: eventUri(meeting), name: meeting.kind.name, status: meeting.canceled ? "canceled" : "active", start_time: iso(meeting.startMs),
+    end_time: iso(meeting.startMs + meeting.kind.minutes * minuteMs), event_type: origin() + "/event_types/" + meeting.kind.id,
+    location: { type: "custom", location: "Video call" }, invitees_counter: { total: 1, active: meeting.canceled ? 0 : 1, limit: 1 },
+    created_at: iso(meeting.createdMs), updated_at: iso(meeting.updatedMs), event_guests: [], calendar_event: null, meeting_notes_plain: null, meeting_notes_html: null,
+    event_memberships: [{ user: user(), user_email: account, user_name: "Studio" }], ...(meeting.canceled ? { cancellation: cancellation(meeting) } : {}),
+  });
+  const noShowView = (meeting: Meeting) => meeting.invitee.noShow && { uri: origin() + "/invitee_no_shows/" + meeting.invitee.noShow.id, created_at: iso(meeting.invitee.noShow.createdMs) };
+  const inviteeView = (meeting: Meeting) => {
+    const { invitee } = meeting;
+    const [first, ...rest] = invitee.name.split(" ");
+    return {
+      uri: inviteeUri(meeting), email: invitee.email, name: invitee.name, first_name: first, last_name: rest.join(" ") || null, status: meeting.canceled ? "canceled" : "active",
+      timezone: invitee.timezone, event: eventUri(meeting), created_at: iso(invitee.createdMs), updated_at: iso(invitee.updatedMs), questions_and_answers: [],
+      tracking: { utm_campaign: null, utm_source: null, utm_medium: null, utm_content: null, utm_term: null, salesforce_uuid: null }, text_reminder_number: null,
+      rescheduled: invitee.rescheduled, old_invitee: invitee.old, new_invitee: invitee.next, cancel_url: origin() + "/cancellations/" + invitee.id,
+      reschedule_url: origin() + "/reschedulings/" + invitee.id, routing_form_submission: null, payment: null, no_show: noShowView(meeting), reconfirmation: null,
+      ...(meeting.canceled ? { cancellation: cancellation(meeting) } : {}),
+    };
+  };
+  const hookView = ({ id, createdMs, url, events, scope }: Hook) => ({
+    uri: origin() + "/webhook_subscriptions/" + id, callback_url: url, created_at: iso(createdMs), updated_at: iso(createdMs), retry_started_at: null, state: "active",
+    events, scope, organization: organization(), user: scope === "user" ? user() : null, creator: user(),
+  });
+
+  function announce(event: HookEvent, meeting: Meeting) {
+    const payload = jsonText({ event, created_at: iso(market.now()), created_by: user(), payload: { ...inviteeView(meeting), scheduled_event: eventView(meeting) } });
+    for (const hook of state.hooks.values()) {
+      if (!hook.events.includes(event)) continue;
+      const delivery: Delivery = { event, url: hook.url, at: iso(market.now()), status: 0 };
+      state.deliveries.push(delivery);
+      const headers: Record<string, string> = hook.signing_key ? { "calendly-webhook-signature": signed(hook.signing_key, Math.floor(market.now() / 1000), payload) } : {};
+      const sent: Promise<void> = postHook(hook.url, headers, payload).then(status => { delivery.status = status; }, () => undefined).finally(() => { pending.delete(sent); });
+      pending.add(sent);
+    }
+  }
+
+  function add(kind: Kind, startMs: number, atMs: number, threadId: string, invitee: Pick<Invitee, "email" | "name" | "timezone">, old: string | null = null) {
+    const meeting: Meeting = {
+      id: newId(), kind, startMs, createdMs: atMs, updatedMs: atMs, threadId, canceled: null,
+      invitee: { ...invitee, id: newId(), createdMs: atMs, updatedMs: atMs, old, next: null, rescheduled: false, noShow: null },
+    };
+    state.meetings.set(meeting.id, meeting);
+    market.hold(account, startMs, kind.minutes);
+    return meeting;
+  }
+
+  function cancel(meeting: Meeting, by: "host" | "invitee", reason: string) {
+    meeting.canceled = { by, reason, atMs: market.now() };
+    meeting.updatedMs = meeting.invitee.updatedMs = market.now();
+    announce("invitee.canceled", meeting);
+  }
+
+  function settle() {
+    if (state.run !== market.runs()) state = fresh();
+    for (const row of market.inbox(account)) {
+      if (state.read.has(row.id)) continue;
+      state.read.add(row.id);
+      const known = [...state.meetings.values()].find(meeting => meeting.threadId === row.threadId);
+      if (known) {
+        if (row.kind === "reply" && row.channel === "meeting" && !known.canceled) {
+          market.release(account, known.startMs);
+          cancel(known, "invitee", row.text);
+        }
+        continue;
+      }
+      const starts = row.kind === "booking" ? /\d{4}-\d\d-\d\dT[\d:.]+Z/.exec(row.text)?.[0] : undefined;
+      const person = starts ? market.person(row.from, row.channel) : undefined;
+      if (starts && person) announce("invitee.created", add(kinds[1], Date.parse(starts), row.atMs, row.threadId, { email: person.email, name: person.name, timezone: person.timeZone }));
+    }
+  }
+
+  const open = (kind: Kind, startMs: number, except?: Meeting) => market.free(account, startMs, kind.minutes, except && !except.canceled ? except.startMs : undefined);
+  function slots(kind: Kind, fromMs: number, toMs: number, except?: Meeting) {
+    const found: number[] = [];
+    for (let at = Math.ceil(fromMs / (30 * minuteMs)) * 30 * minuteMs; at < toMs; at += 30 * minuteMs) if (open(kind, at, except)) found.push(at);
+    return found;
+  }
+
+  effect function book(kind: Kind, startMs: number, invitee: Pick<Invitee, "email" | "name" | "timezone">, old?: Meeting) {
+    if (!kind.active) throw invalid("event_type", "This event type is not active");
+    if (!open(kind, startMs, old)) throw invalid("start_time", "The time is not available");
+    const { email } = invitee;
+    const touched = market.touch({ channel: "meeting", kind: "book", account, to: email, subject: kind.name, text: kind.name + " at " + iso(startMs) });
+    const reason = touched.accepted ? undefined : touched.reason;
+    if (reason && reason !== "lost-receipt" && reason !== "unknown-recipient") throw deny(refusals[reason][0], "Request Refused", refusals[reason][1]);
+    const threadId = sentAs(market, account, touched)?.threadId ?? "";
+    if (old && !old.canceled) {
+      market.touch({ channel: "meeting", kind: "cancel", account, to: old.invitee.email, threadId: old.threadId });
+      market.release(account, old.startMs);
+      old.invitee.rescheduled = true;
+    }
+    const meeting = add(kind, startMs, market.now(), threadId, invitee, old ? inviteeUri(old) : null);
+    if (old) {
+      old.invitee.next = inviteeUri(meeting);
+      if (!old.canceled) cancel(old, "invitee", "Rescheduled");
+    }
+    announce("invitee.created", meeting);
+    if (reason === "lost-receipt") throw deny(504, "Gateway Timeout", refusals[reason][1]);
+    return meeting;
+  }
+
+  effect function drop(meeting: Meeting, by: "host" | "invitee", reason: string) {
+    if (meeting.canceled) throw deny(403, "Permission Denied", "Event is already canceled");
+    if (meeting.startMs <= market.now()) throw deny(403, "Permission Denied", "Event has already started");
+    if (meeting.threadId) market.touch({ channel: "meeting", kind: "cancel", account, to: meeting.invitee.email, threadId: meeting.threadId });
+    market.release(account, meeting.startMs);
+    cancel(meeting, by, reason);
+    return meeting;
+  }
+
+  const named = effect (id: string | undefined) => {
+    const meeting = [...state.meetings.values()].find(row => row.id === id);
+    if (!meeting) throw missing();
+    return meeting;
+  };
+  const guest = effect (id: string) => {
+    const meeting = [...state.meetings.values()].find(row => row.invitee.id === id);
+    if (!meeting) throw missing();
+    return meeting;
+  };
+  const kindAt = effect (ref: string) => {
+    const kind = kinds.find(row => ref === origin() + "/event_types/" + row.id);
+    if (!kind) throw invalid("event_type", "Unknown event type");
+    return kind;
+  };
+
+  effect function list(query: ParsedRequest["query"], rows: readonly object[], path: string) {
+    const count = Number(query.count ?? 20);
+    const start = Number(query.page_token ?? 0);
+    if (!Number.isSafeInteger(count) || count < 1 || count > 100) throw invalid("count", "must be between 1 and 100");
+    if (!Number.isSafeInteger(start) || start < 0) throw invalid("page_token", "is invalid");
+    const link = (at: number) => origin() + path + "?" + new URLSearchParams({ ...query, count: String(count), page_token: String(at) }).toString();
+    const next = start + count < rows.length ? start + count : undefined;
+    const previous = start > 0 ? Math.max(0, start - count) : undefined;
+    return { status: 200, data: { collection: rows.slice(start, start + count), pagination: {
+      count: Math.max(0, Math.min(count, rows.length - start)), next_page: next === undefined ? null : link(next), next_page_token: next === undefined ? null : String(next),
+      previous_page: previous === undefined ? null : link(previous), previous_page_token: previous === undefined ? null : String(previous) } } };
+  }
+  effect function mine(query: ParsedRequest["query"]) {
+    if (query.user !== user() && query.organization !== organization()) throw invalid("user", "Name your own user or organization");
+  }
+  const when = effect (query: ParsedRequest["query"], name: string) => {
+    const atMs = Date.parse(query[name] ?? "");
+    if (!Number.isFinite(atMs)) throw invalid(name, "must be an ISO 8601 time");
+    return atMs;
+  };
+
+  effect function events(query: ParsedRequest["query"]) {
+    try mine(query);
+    const from = query.min_start_time === undefined ? -Infinity : try when(query, "min_start_time");
+    const to = query.max_start_time === undefined ? Infinity : try when(query, "max_start_time");
+    if (query.status !== undefined && !["active", "canceled"].includes(query.status)) throw invalid("status", "must be active or canceled");
+    const rows = [...state.meetings.values()].filter(row => row.startMs >= from && row.startMs < to && (!query.invitee_email || row.invitee.email === query.invitee_email) &&
+      (!query.status || (query.status === "canceled") === !!row.canceled)).toSorted((a, b) => a.startMs - b.startMs);
+    return try list(query, (query.sort === "start_time:desc" ? rows.toReversed() : rows).map(eventView), "/scheduled_events");
+  }
+
+  effect function api({ method, pathname, query, body }: ParsedRequest): Answer!Denied {
+    const [, area, id, part, last] = pathname.split("/");
+    const input = body ?? {};
+    const resource = (data: object | null, status = 200): Answer => ({ status, data: { resource: data } });
+    if (method === "GET") switch (area + (id ? "/id" : "") + (part ? "/" + part : "") + (last ? "/id" : "")) {
+      case "users/id":
+        if (id !== "me" && id !== userId) throw missing();
+        return resource({ uri: user(), name: "Studio", slug: "field-notes", email: account, scheduling_url: origin() + "/field-notes", timezone: hostZone, avatar_url: null,
+          created_at: iso(Date.UTC(2025, 0, 6)), updated_at: iso(Date.UTC(2025, 0, 6)), current_organization: organization(), resource_type: "User", locale: "en" });
+      case "event_types":
+        try mine(query);
+        return try list(query, kinds.filter(row => query.active === undefined || String(row.active) === query.active).map(kindView), pathname);
+      case "event_types/id": {
+        const kind = kinds.find(row => row.id === id);
+        if (!kind) throw missing();
+        return resource(kindView(kind));
+      }
+      case "event_type_available_times": {
+        const kind = try kindAt(query.event_type ?? "");
+        const [from, to] = [try when(query, "start_time"), try when(query, "end_time")];
+        if (from < market.now()) throw invalid("start_time", "must be in the future");
+        if (to <= from || to - from > 7 * dayMs) throw invalid("end_time", "The range must be at most 7 days");
+        return { status: 200, data: { collection: kind.active ? slots(kind, from, to).map(at => ({
+          status: "available", invitees_remaining: 1, start_time: iso(at), scheduling_url: origin() + "/field-notes/" + kind.slug + "?start_time=" + iso(at) })) : [] } };
+      }
+      case "scheduled_events": return try events(query);
+      case "scheduled_events/id": return resource(eventView(try named(id)));
+      case "scheduled_events/id/invitees": {
+        const meeting = try named(id);
+        return try list(query, [inviteeView(meeting)].filter(row => (!query.email || row.email === query.email) && (!query.status || row.status === query.status)), pathname);
+      }
+      case "scheduled_events/id/invitees/id": {
+        const meeting = try named(id);
+        if (meeting.invitee.id !== last) throw missing();
+        return resource(inviteeView(meeting));
+      }
+      case "invitee_no_shows/id": {
+        const meeting = [...state.meetings.values()].find(row => row.invitee.noShow?.id === id);
+        if (!meeting) throw missing();
+        return resource({ ...noShowView(meeting), invitee: inviteeUri(meeting) });
+      }
+      case "webhook_subscriptions":
+        if (query.organization !== organization() || (query.scope !== "user" && query.scope !== "organization")) throw invalid("organization", "Name your organization and a scope");
+        return try list(query, [...state.hooks.values()].filter(row => row.scope === query.scope).map(hookView), pathname);
+      case "webhook_subscriptions/id": {
+        const hook = state.hooks.get(id);
+        if (!hook) throw missing();
+        return resource(hookView(hook));
+      }
+    }
+    if (method === "POST") switch (area + (id ? "/id" : "") + (part ? "/" + part : "")) {
+      case "invitees": {
+        const { event_type, start_time, invitee } = try read(inviteeBody, input);
+        return resource(inviteeView(try book(try kindAt(event_type), Date.parse(start_time), { ...invitee, email: invitee.email.toLowerCase(), timezone: invitee.timezone ?? hostZone })), 201);
+      }
+      case "scheduled_events/id/cancellation": {
+        const { reason = "" } = try read(cancelBody, input);
+        return resource(cancellation(try drop(try named(id), "host", reason)) ?? null, 201);
+      }
+      case "invitee_no_shows": {
+        const { invitee } = try read(noShowBody, input);
+        const meeting = [...state.meetings.values()].find(row => inviteeUri(row) === invitee);
+        if (!meeting) throw missing();
+        if (meeting.canceled || meeting.startMs > market.now()) throw invalid("invitee", "Only an active event that has started can have a no-show");
+        if (meeting.invitee.noShow) throw deny(409, "Already Exists", "The invitee is already marked as a no-show");
+        meeting.invitee.noShow = { id: newId(), createdMs: market.now() };
+        announce("invitee_no_show.created", meeting);
+        return resource({ ...noShowView(meeting), invitee }, 201);
+      }
+      case "webhook_subscriptions": {
+        const hook = try read(hookBody, input);
+        if (!isLoopback(hook.url)) throw invalid("url", "Only an address on this machine is notified here");
+        if (hook.organization !== organization() || (hook.scope === "user" && hook.user !== user())) throw invalid("organization", "Name your own organization and user");
+        if ([...state.hooks.values()].some(row => row.url === hook.url && row.scope === hook.scope)) throw deny(409, "Already Exists", "Hook with this url already exists");
+        const created: Hook = { ...hook, id: newId(), createdMs: market.now() };
+        state.hooks.set(created.id, created);
+        return resource(hookView(created), 201);
+      }
+    }
+    if (method === "DELETE" && id && !part) {
+      if (area === "webhook_subscriptions" && state.hooks.delete(id)) return { status: 204, data: {} };
+      const meeting = area === "invitee_no_shows" ? [...state.meetings.values()].find(row => row.invitee.noShow?.id === id) : undefined;
+      if (meeting) {
+        meeting.invitee.noShow = null;
+        announce("invitee_no_show.deleted", meeting);
+        return { status: 204, data: {} };
+      }
+    }
+    throw missing();
+  }
+
+  const options = (kind: Kind, except?: Meeting) => slots(kind, market.now(), market.now() + 7 * dayMs, except)
+    .map(at => `<option value="${iso(at)}">${iso(at).slice(0, 16).replace("T", " ")} UTC</option>`).join("");
+  const bound = `data-story="${html('spec/index.md, "Story: Participate on a site"')}" data-quint="participate"`;
+  const picker = (kind: Kind, except?: Meeting) => `<label>Time <select name="start_time" required>${options(kind, except)}</select></label>`;
+  const field = (values: ParsedRequest["params"], name: string) => typeof values[name] === "string" ? values[name].trim() : "";
+  const summary = (title: string, meeting: Meeting) => `<h1>${title}</h1><p role="status" data-event="${meeting.id}">${html(meeting.kind.name)} with ${html(meeting.invitee.name)}, ${iso(meeting.startMs)}</p>
+    ${meeting.canceled ? "" : `<p><a href="/reschedulings/${meeting.invitee.id}">Reschedule</a> <a href="/cancellations/${meeting.invitee.id}">Cancel</a></p>`}`;
+
+  effect function page({ method, pathname, params }: ParsedRequest): (string | undefined)!Denied {
+    const [, area, id] = pathname.split("/");
+    if (area === "field-notes" && !id && method === "GET") {
+      return `<h1>Studio</h1><ul>${kinds.filter(row => row.active).map(row => `<li><a href="/field-notes/${row.slug}">${row.name}</a></li>`).join("")}</ul>`;
+    }
+    const kind = area === "field-notes" ? kinds.find(row => row.slug === id && row.active) : undefined;
+    if (kind && method === "GET") {
+      return `<h1>${kind.name}</h1><form method="post" aria-label="Book a time">${picker(kind)}<label>Name <input name="name" required></label>
+        <label>Email <input name="email" type="email" required></label><button ${bound}>Schedule event</button></form>`;
+    }
+    if (kind && method === "POST") {
+      const invitee = { name: field(params, "name"), email: field(params, "email").toLowerCase() };
+      const checked = try read(inviteeBody, { event_type: kind.id, start_time: field(params, "start_time"), invitee });
+      return summary("You are scheduled", try book(kind, Date.parse(checked.start_time), { ...invitee, timezone: market.person(invitee.email)?.timeZone ?? hostZone }));
+    }
+    if (area !== "reschedulings" && area !== "cancellations") return undefined;
+    const meeting = try guest(id);
+    if (meeting.canceled) return summary("This event is canceled", meeting);
+    if (area === "cancellations") {
+      return method === "POST" ? summary("Event canceled", try drop(meeting, "invitee", field(params, "reason"))) :
+        `<h1>Cancel event</h1><form method="post" aria-label="Cancel event"><label>Reason <input name="reason"></label><button ${bound}>Cancel event</button></form>`;
+    }
+    if (method === "GET") return `<h1>Reschedule event</h1><form method="post" aria-label="Reschedule event">${picker(meeting.kind, meeting)}<button ${bound}>Reschedule event</button></form>`;
+    const startMs = Date.parse(field(params, "start_time"));
+    if (meeting.startMs <= market.now()) throw deny(403, "Permission Denied", "Event has already started");
+    return summary("Event rescheduled", try book(meeting.kind, startMs, { email: meeting.invitee.email, name: meeting.invitee.name, timezone: meeting.invitee.timezone }, meeting));
+  }
+
+  return {
+    settle, api, page,
+    idle: async () => {
+      while (pending.size) await Promise.all(pending);
+      return state.deliveries.map(row => ({ ...row }));
+    },
+  };
+}
+
+type Desk = ReturnType<typeof createDesk>;
+const pages = /^\/(?:field-notes|reschedulings|cancellations)(?:\/|$)/;
+
+async function serve(market: Market, desk: Desk, incoming: IncomingMessage, res: ServerResponse) {
+  const req = await parseRequest(incoming, { maxBodyBytes: 65536 });
+  const headers = { "cache-control": "no-store" };
+  if (req.pathname === "/health") return sendJson(res, 200, { service: "booking" }, headers);
+  desk.settle();
+  if (req.pathname.startsWith("/__control/")) {
+    if (req.headers.origin !== undefined || req.headers.cookie !== undefined) return sendJson(res, 403, { error: "Local tools only" }, headers);
+    if (req.method === "GET" && req.pathname === "/__control/webhooks") return sendJson(res, 200, { deliveries: await desk.idle() }, headers);
+    const { status, data } = await answerControl(market, req);
+    return sendJson(res, status, data, headers);
+  }
+  const denied = ({ answer }: Denied) => ({ answer });
+  if (pages.test(req.pathname)) {
+    const shown = await runPromise(effect { return desk.page(req) catch (error) => denied(error); });
+    const failed = shown !== undefined && typeof shown !== "string" ? shown.answer : undefined;
+    const content = typeof shown === "string" ? shown : `<h1>${failed ? "Not scheduled" : "Page not found"}</h1><p role="alert">${html(failed ? jsonText(failed.data) : "Nothing is here.")}</p>`;
+    return sendHtml(res, typeof shown === "string" ? 200 : failed?.status ?? 404, `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Scheduling</title>
+      <meta name="viewport" content="width=device-width, initial-scale=1"></head><body><main>${content}</main></body></html>`, {
+      ...headers, "content-security-policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'", "referrer-policy": "same-origin", "x-content-type-options": "nosniff",
+    });
+  }
+  if (incoming.headersDistinct.authorization?.length !== 1 || req.headers.authorization !== "Bearer rehearsal-calendly") {
+    return sendJson(res, 401, { title: "Unauthenticated", message: "The access token is invalid" }, headers);
+  }
+  const { status, data } = await runPromise(effect { return desk.api(req) catch (error) => denied(error).answer; });
+  if (status === 204) {
+    res.writeHead(204, headers);
+    res.end();
+    return;
+  }
+  sendJson(res, status, data, headers);
+}
+
+export async function startBookingEmulator(port = 0, market: Market = createMarket(defaultScenario), account = "studio@field-notes.example") {
+  let origin = "";
+  const desk = createDesk(market, account, () => origin);
+  const server = await listenFixture((req, res) => {
+    void serve(market, desk, req, res).catch(() => {
+      if (res.headersSent) res.destroy();
+      else sendJson(res, 400, { title: "Invalid Argument", message: "The supplied parameters are invalid." });
+    });
+  }, port);
+  ({ origin } = server);
+  const unwatch = market.watch(() => desk.settle());
+  return {
+    origin, market, deliveries: desk.idle,
+    close: async () => {
+      unwatch();
+      await desk.idle();
+      await server.close();
+    },
+  };
+}

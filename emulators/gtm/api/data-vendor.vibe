@@ -1,0 +1,75 @@
+// spec/index.md, "Story: Rehearse a market"
+// spec/index.md, "Story: Enter a simulation / Only this machine reaches a site, by a loopback name or a hostname the catalog lists"
+import { Schema as S } from "effect";
+import { sendJson } from "vibestack/emulate";
+import { createFixtureServer } from "../../data/fixture-server.vibe";
+import type { Market } from "../../world/market.vibe";
+
+export type Reply = { readonly status: number; readonly body: unknown; readonly headers?: Readonly<Record<string, string>> };
+export type VendorRequest = {
+  readonly method: string; readonly pathname: string; readonly query: Readonly<Record<string, string>>;
+  readonly headers: Readonly<Record<string, string>>; readonly body: unknown;
+};
+export type Quota = { credits: number; refusals: number };
+export type VendorState<P extends string, R> = { quotas: Record<P, Quota>; records: R[] };
+export type Call<P extends string, R> = { readonly req: VendorRequest; readonly state: VendorState<P, R> };
+
+const quotaBody = S.Struct({
+  provider: S.String, credits: S.optionalKey(S.Int.check(S.isBetween({ minimum: 0, maximum: 1_000_000 }))),
+  refusals: S.optionalKey(S.Int.check(S.isBetween({ minimum: 0, maximum: 1000 }))),
+});
+const maxRecords = 10_000;
+
+export function throttled(quota: Quota) {
+  if (quota.refusals < 1) return false;
+  quota.refusals--;
+  return true;
+}
+
+export function read<T>(schema: S.Decoder<T>, input: unknown): T | undefined {
+  const decoded = S.decodeUnknownOption(schema, { onExcessProperty: "error" })(input);
+  return decoded._tag === "Some" ? decoded.value : undefined;
+}
+
+type Vendor<P extends string, R> = {
+  readonly service: string; readonly port: number; readonly market: Market; readonly quotas: () => Record<P, Quota>; readonly answer: (call: Call<P, R>) => Reply | undefined;
+};
+export async function startVendor<P extends string, R>({ service, port, market, quotas, answer }: Vendor<P, R>) {
+  if (port !== 0 && (!Number.isSafeInteger(port) || port < 1024 || port > 65535)) throw new Error("Invalid " + service + " emulator port");
+  type State = VendorState<P, R> & { readonly run: number };
+  const fresh = (): State => ({ quotas: quotas(), records: [], run: market.runs() });
+  const current = (ctx: { getState: () => State; setState: (state: State) => void }) => {
+    if (ctx.getState().run !== market.runs()) ctx.setState(fresh());
+    return ctx.getState();
+  };
+  const server = await createFixtureServer<State>({
+    options: { host: "127.0.0.1", port, maxBodyBytes: 256 * 1024, maxRequestLog: 1 },
+    createInitial: fresh,
+    serializeState: ({ quotas, records }) => ({ quotas, records }),
+    scopeRequest: req => req.headers.origin !== undefined || req.headers.cookie !== undefined ||
+      req.headers.host !== "127.0.0.1:" + String(req.socket.localPort) ? false : { log: "metadata" },
+    onControl(req, res, ctx) {
+      const state = current(ctx);
+      if (req.method !== "POST" || req.pathname !== "/__control/quota") return false;
+      const input = read(quotaBody, req.body);
+      const all: Partial<Record<string, Quota>> = state.quotas;
+      const quota = input && Object.hasOwn(all, input.provider) ? all[input.provider] : undefined;
+      if (!input || !quota) sendJson(res, 400, { error: "Name a provider and its credits or refusals" });
+      else {
+        const { credits = quota.credits, refusals = quota.refusals } = input;
+        Object.assign(quota, { credits, refusals });
+        sendJson(res, 200, { ok: true, quota });
+      }
+      return true;
+    },
+    onRequest(req, res, ctx) {
+      ctx.requests.clear();
+      if (req.method === "GET" && req.pathname === "/health") return sendJson(res, 200, { service });
+      const state = current(ctx);
+      if (state.records.length >= maxRecords) return sendJson(res, 429, { error: "Reset the test service" });
+      const reply = answer({ req, state }) ?? { status: 404, body: { error: "Unknown route" } };
+      return sendJson(res, reply.status, reply.body, reply.headers);
+    },
+  });
+  return { origin: server.origin, close: () => server.stop() };
+}

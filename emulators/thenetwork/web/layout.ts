@@ -47,6 +47,7 @@ export function renderPage(opts: {
   navLinks?: ReadonlyArray<{ href: string; label: string }>;
   session?: WebSessionRecord | null;
   statusBanner?: string;
+  alertBanner?: string;
   jsonLd?: ReadonlyArray<Record<string, unknown>>;
   body: string;
 }): string {
@@ -65,6 +66,7 @@ export function renderPage(opts: {
   const bannerHtml = opts.statusBanner
     ? `<div role="status" class="banner">${escapeHtml(opts.statusBanner)}</div>`
     : "";
+  const alertHtml = opts.alertBanner ? `<div role="alert" class="alert">${escapeHtml(opts.alertBanner)}</div>` : "";
 
   return `<!doctype html>
 <html lang="en">
@@ -96,6 +98,7 @@ export function renderPage(opts: {
     ${sessionHtml}
   </header>
   ${bannerHtml}
+  ${alertHtml}
   <main>
     ${opts.body}
   </main>

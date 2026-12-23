@@ -204,6 +204,18 @@ export interface SocialFollowRecord {
   createdAtMs: number;
 }
 
+export interface SocialLikeRecord {
+  platform: SocialPlatform;
+  handle: string;
+  postId: string;
+  createdAtMs: number;
+}
+
+export interface LinkedInLimits {
+  weeklyInviteLimit: number;
+  withdrawalCooldownDays: number;
+}
+
 export interface SocialDmRequestRecord {
   id: string;
   platform: SocialPlatform;
@@ -280,7 +292,11 @@ export interface EmailMessageRecord {
   status: "sent" | "delivered" | "bounced" | "soft_bounced" | "complained" | "unsubscribed";
   bounceType?: "hard" | "soft";
   direction?: "outbound" | "inbound";
+  fromName?: string;
   inReplyTo?: string;
+  threadId?: string;
+  messageId?: string;
+  references?: string[];
   autoReply?: boolean;
   headers?: Record<string, string>;
   opened: boolean;
@@ -449,6 +465,7 @@ export interface GmailWebSentRecord {
   account: string;
   from: string;
   threadId: string;
+  messageId: string;
   to: string[];
   subject: string;
   bodyText: string;
@@ -478,6 +495,10 @@ export interface GmailWebRowRecord {
   receivedLabel: string;
   bouncedRecipient?: string;
   kind?: string;
+  account?: string;
+  messageId?: string;
+  inReplyTo?: string;
+  references?: string[];
   createdAtMs: number;
 }
 
@@ -556,6 +577,7 @@ export interface ApolloPersonRecord {
     | "soft_bounce"
     | "role"
     | "unverified"
+    | "extrapolated"
     | "personal";
   linkedin_url: string;
   phone_numbers?: Array<ApolloPhoneNumberRecord | {
@@ -726,6 +748,8 @@ export interface MockSessionState {
   linkedinConnections: Map<string, LinkedInConnectionRecord>;
   linkedinInmailCredits: number;
   socialFollows: Map<string, SocialFollowRecord>;
+  socialLikes: Map<string, SocialLikeRecord>;
+  linkedinLimits: LinkedInLimits;
   socialDmRequests: Map<string, SocialDmRequestRecord>;
   blooioLines: Map<string, BlooioLineState>;
   blooioMessages: Map<string, BlooioMessageRecord>;
@@ -946,6 +970,8 @@ export function createSessionState(
     linkedinConnections: new Map(),
     linkedinInmailCredits: 50,
     socialFollows: new Map(),
+    socialLikes: new Map(),
+    linkedinLimits: { weeklyInviteLimit: 100, withdrawalCooldownDays: 21 },
     socialDmRequests: new Map(),
     blooioLines,
     blooioMessages: new Map(),
@@ -1103,6 +1129,10 @@ export class MockStateRegistry {
       this.session("default");
     }
     return [...this.sessions.keys()].sort();
+  }
+
+  at(atMs: number): MockStateRegistry {
+    return Object.create(this, { clock: { value: new MockClockAdapter(atMs) } }) as MockStateRegistry;
   }
 
   nextId(state: MockSessionState, prefix: string): string {

@@ -1,0 +1,115 @@
+// spec/index.md, "Story: Rehearse a market"
+// spec/index.md, "Story: Find and select"
+import { escapeHtml as html, sendHtml, sendJson } from "vibestack/emulate";
+import type { ServerResponse } from "node:http";
+import { listenFixture } from "../../data/fixture-server.vibe";
+import { createMarket, type Market } from "../../world/market.vibe";
+import { dayMs, defaultScenario, markOf, type Company } from "../../world/scenario.vibe";
+import { draw } from "../../../gen/index.ts";
+
+const slugOf = (text: string) => text.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-").replaceAll(/^-|-$/g, "");
+const day = (atMs: number) => new Date(atMs).toISOString().slice(0, 10);
+const count = (value: number) => value.toLocaleString("en-US");
+const ranges = [10, 50, 100, 250, 500, 1000, 5000, 10_000];
+const staff = (employees: number) => {
+  const above = ranges.find(limit => employees <= limit);
+  const below = ranges.findLast(limit => employees > limit) ?? 0;
+  return above ? count(below + 1) + "-" + count(above) : count(below + 1) + "+";
+};
+
+type Listing = { readonly slug: string; readonly title: string; readonly line: string; readonly facts: readonly (readonly [string, string])[]; readonly company: Company; readonly atMs: number };
+type Site = { readonly label: string; readonly folder: string; readonly listings: (market: Market) => readonly Listing[] };
+const listed = (market: Market) => market.companies().map(company => ({ ...company, signals: company.signals.filter(row => row.atMs <= market.now()).toSorted((a, b) => b.atMs - a.atMs) }));
+const mark = (market: Market, company: Company, part: string) => draw(markOf(market.truth().seed, company.id, part));
+
+const sites: Record<string, Site> = {
+  crunchbase: {
+    label: "Company directory", folder: "organization",
+    listings: market => listed(market).map((company): Listing => ({
+      slug: slugOf(company.name), title: company.name, line: company.industry + " in " + company.city, company, atMs: company.signals.at(0)?.atMs ?? 0,
+      facts: [["Industry", company.industry], ["Headquarters", [company.city, company.state, company.country].join(", ")], ["Employees", staff(company.employees)],
+        ["Founded", String(company.founded)], ["Stage", company.stage], ["Website", company.domain]],
+    })).toSorted((a, b) => a.title < b.title ? -1 : 1),
+  },
+  kickstarter: {
+    label: "Crowdfunding projects", folder: "projects",
+    listings: market => listed(market).filter(row => ["bootstrapped", "seed"].includes(row.stage) && row.signals.length).map((company): Listing => {
+      const [latest] = company.signals;
+      const goal = 5000 + mark(market, company, "goal") * 50;
+      const pledged = Math.round(goal * (200 + mark(market, company, "pledged") * 2) / 1000);
+      const ends = latest.atMs + 30 * dayMs;
+      return {
+        slug: slugOf(company.name), title: company.name + " project", line: latest.text, company, atMs: latest.atMs,
+        facts: [["Creator", company.name], ["Pledged", "$" + count(pledged)], ["Goal", "$" + count(goal)], ["Backers", count(Math.ceil(pledged / 60))],
+          ["Launched", day(latest.atMs)], [market.now() < ends ? "Ends" : "Ended", day(ends)], ["Location", company.city + ", " + company.country]],
+      };
+    }).toSorted((a, b) => b.atMs - a.atMs),
+  },
+  producthunt: {
+    label: "Product launches", folder: "products",
+    listings: market => listed(market).filter(row => row.signals.length).map((company): Listing => {
+      const [latest] = company.signals;
+      return {
+        slug: slugOf(company.name), title: company.name, line: latest.text, company, atMs: latest.atMs,
+        facts: [["Launched", day(latest.atMs)], ["Upvotes", count(20 + mark(market, company, "votes"))], ["Topic", company.industry], ["Website", company.domain]],
+      };
+    }).toSorted((a, b) => b.atMs - a.atMs),
+  },
+};
+
+const page = (res: ServerResponse, status: number, title: string, content: string) => {
+  sendHtml(res, status, `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${html(title)}</title><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body><header><nav aria-label="Sites"><a href="/">All sites</a></nav></header><main>${content}</main></body></html>`, {
+    "cache-control": "no-store", "content-security-policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    "referrer-policy": "no-referrer", "x-content-type-options": "nosniff",
+  });
+};
+const pageSize = 10;
+const bound = `data-story="${html('spec/index.md, "Story: Find and select"')}"`;
+
+function results(market: Market, id: string, site: Site, query: string, at: number) {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = site.listings(market).filter(row => {
+    const text = [row.title, row.line, ...row.facts.flat(), ...row.company.signals.map(signal => signal.text)].join(" ").toLowerCase();
+    return words.every(word => text.includes(word));
+  });
+  const shown = rows.slice(at * pageSize, (at + 1) * pageSize);
+  const link = (to: number, text: string) => `<a rel="${text.toLowerCase()}" href="/${id}?${html(new URLSearchParams({ q: query, page: String(to + 1) }).toString())}">${text}</a>`;
+  return `<h1>${site.label}</h1><form role="search" action="/${id}"><label>Search <input name="q" type="search" value="${html(query)}"></label><button ${bound} data-quint="search">Search</button></form>
+<p role="status">${rows.length} ${rows.length === 1 ? "result" : "results"}${query ? " for " + html(query) : ""}</p>
+<ul>${shown.map(row => `<li data-company="${html(row.company.id)}"><h2><a href="/${id}/${site.folder}/${row.slug}" ${bound} data-quint="selectItem">${html(row.title)}</a></h2><p>${html(row.line)}</p></li>`).join("")}</ul>
+<nav aria-label="Pages">${at > 0 ? link(at - 1, "Previous") : ""} ${rows.length > (at + 1) * pageSize ? link(at + 1, "Next") : ""}</nav>`;
+}
+
+function detail(market: Market, id: string, site: Site, row: Listing) {
+  const { company } = row;
+  const people = market.people().filter(person => person.companyId === company.id);
+  const team = people.map(({ name, title, handles }) => `<li>${html(name)}, ${html(title)}${id === "producthunt" && handles.x ? ` <span>@${html(handles.x)}</span>` : ""}</li>`).join("");
+  const news = company.signals.map(signal => `<li><time datetime="${day(signal.atMs)}">${day(signal.atMs)}</time> ${html(signal.text)} <a rel="nofollow" href="${html(signal.url)}">Source</a></li>`).join("");
+  return `<p><a href="/${id}">${site.label}</a></p><article data-company="${html(company.id)}"><h1>${html(row.title)}</h1><p>${html(row.line)}</p>
+<dl>${row.facts.map(([name, value]) => `<dt>${html(name)}</dt><dd>${html(value)}</dd>`).join("")}</dl>
+<h2>${id === "crunchbase" ? "People" : id === "kickstarter" ? "Team" : "Makers"}</h2><ul aria-label="People">${team}</ul><h2>News</h2><ul aria-label="News">${news}</ul></article>`;
+}
+
+export async function startDiscoveryPages(port = 0, market: Market = createMarket(defaultScenario)) {
+  const server = await listenFixture((req, res) => {
+    req.resume();
+    const url = URL.parse(req.url ?? "/", "http://127.0.0.1");
+    if (!url) return page(res, 400, "Bad request", "<h1>Bad request</h1>");
+    if (req.method !== "GET") return page(res, 405, "Read-only", "<h1>Read-only</h1><p>These listings only answer reads.</p>");
+    if (url.pathname === "/health") return sendJson(res, 200, { service: "discovery-pages" });
+    if (url.pathname === "/") {
+      return page(res, 200, "Discovery", `<h1>Discovery</h1><ul>${Object.entries(sites).map(([id, site]) => `<li><a href="/${id}">${site.label}</a></li>`).join("")}</ul>`);
+    }
+    const [, id, folder, slug, ...rest] = url.pathname.split("/");
+    const site = Object.hasOwn(sites, id) ? sites[id] : undefined;
+    const row = site && folder === site.folder && !rest.length ? site.listings(market).find(item => item.slug === slug) : undefined;
+    if (site && row) return page(res, 200, row.title, detail(market, id, site, row));
+    const at = Number(url.searchParams.get("page") ?? 1);
+    if (site && folder === undefined && Number.isSafeInteger(at) && at >= 1) {
+      return page(res, 200, site.label, results(market, id, site, (url.searchParams.get("q") ?? "").trim().slice(0, 200), at - 1));
+    }
+    page(res, 404, "Not found", "<h1>Not found</h1><p>No listing is here.</p>");
+  }, port);
+  return { origin: server.origin, market, close: () => server.close() };
+}

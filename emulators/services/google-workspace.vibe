@@ -12,6 +12,7 @@ import {
 } from "vibestack/emulate";
 import { bytesOf, concatBytes, hash, hexToDecimal } from "./google-workspace.host.ts";
 import { parseMask, project, type Mask } from "./google-fields.vibe";
+import { jsonText, uriText } from "../text.host.ts";
 
 export interface DrivePermission {
   readonly id: string;
@@ -490,7 +491,7 @@ function handleDrive(req: ParsedRequest, res: ServerResponse, getState: (ns?: st
       const id = `${bytesOf(req.namespace).toString("base64url")}.${idOf(`${req.namespace}|upload|${String(state.seq)}`, 40)}`;
       state.uploads[id] = { metadata, received: "", ...(target ? { fileId: target.id } : {}), ...(fieldsParam ? { fields: fieldsParam } : {}),
         ...(req.headers["x-upload-content-type"] ? { mimeType: req.headers["x-upload-content-type"] } : {}) };
-      const location = `${origin}${req.pathname}?uploadType=resumable&upload_id=${encodeURIComponent(id)}`;
+      const location = `${origin}${req.pathname}?uploadType=resumable&upload_id=${uriText(id)}`;
       res.writeHead(200, { ...CORS_HEADERS, location, "x-guploader-uploadid": id, "content-length": "0" }).end();
       return true;
     }
@@ -695,7 +696,7 @@ function handlePeople(req: ParsedRequest, res: ServerResponse, owner: Owner, bea
     const page = paginateSlice([...contacts].sort(sorter), req.query.pageToken, size);
     sendJson(res, 200, { connections: page.items.map((c) => personView(c, fields)), totalPeople: contacts.length, totalItems: contacts.length,
       ...(page.hasMore ? { nextPageToken: page.nextCursor } : {}),
-      ...(asBoolean(req.query.requestSyncToken) ? { nextSyncToken: `sync_${hash("sha256", JSON.stringify(contacts), "hex").slice(0, 24)}` } : {}) });
+      ...(asBoolean(req.query.requestSyncToken) ? { nextSyncToken: `sync_${hash("sha256", jsonText(contacts), "hex").slice(0, 24)}` } : {}) });
     return true;
   }
   const query = (req.query.query ?? "").trim().toLowerCase();

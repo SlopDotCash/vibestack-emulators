@@ -153,7 +153,7 @@ it.live("discovery feeds synthesize any subreddit and route the real ProPublica,
   })
 
   const sec = (query: string) => call("/discovery/sec/LATEST/search-index?forms=D&" + query)
-  const all = (try sec("from=0")).body.hits
+  const { hits: all, aggregations } = (try sec("from=0")).body
   const page = (try sec("from=2&size=2")).body.hits
   const empty = try sec("size=0")
   const negative = try sec("size=-1")
@@ -161,6 +161,8 @@ it.live("discovery feeds synthesize any subreddit and route the real ProPublica,
   try Effect.try(() => {
     expect(all.total.value).toBe(6)
     expect(page.total.value).toBe(6)
+    expect(aggregations.form_filter.buckets).toEqual([{ key: "D", doc_count: 6 }])
+    expect(aggregations.biz_states_filter.buckets.reduce((sum: number, row: Json) => sum + row.doc_count, 0)).toBe(6)
     expect(page.hits.map((h: Json) => h._id)).toEqual(all.hits.slice(2, 4).map((h: Json) => h._id))
     expect(empty.body.hits.hits).toEqual([])
     expect(negative.status).toBe(400)

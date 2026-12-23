@@ -1,0 +1,147 @@
+// spec/index.md, "Story: Rehearse a market"
+import { Schema as S } from "effect";
+import type { SentMessage } from "../../world/market.vibe";
+import type { InboxMessage } from "../../world/scenario.vibe";
+import { mailbox, messageId } from "./mail-address.vibe";
+import { decodeBase64, encodeBase64 } from "./shared.host.ts";
+
+export type Field = { name: string; value: string };
+type Body = { data?: string };
+export type Part = { partId?: string; mimeType: string; filename?: string; headers?: Field[]; body?: Body; parts?: Part[] };
+export type Payload = Part & { headers: Field[] };
+
+export const valueOf = (headers: readonly Field[], name: string) => headers.find(field => field.name.toLowerCase() === name)?.value ?? "";
+const coded = (text: string): Body => ({ data: encodeBase64(text, "base64url") });
+export const wordsOf = (body: Body | undefined) => new TextDecoder().decode(decodeBase64(body?.data ?? "", "base64url"));
+
+export function payloadText({ mimeType, body, parts = [] }: Part): string {
+  if (mimeType === "text/plain") return wordsOf(body);
+  return parts.map(payloadText).find(text => text !== "") ?? wordsOf(body).replace(/<[^>]*>/g, " ");
+}
+
+const bodyIn = ({ mimeType, body, parts = [] }: Part, wanted: string): string =>
+  mimeType === wanted ? wordsOf(body) : parts.map(part => bodyIn(part, wanted)).find(text => text !== "") ?? "";
+export const plainIn = (payload: Part) => bodyIn(payload, "text/plain");
+export const markupIn = (payload: Part) => bodyIn(payload, "text/html");
+export const numbered = (part: Part, partId = ""): Part => ({
+  ...part, partId, filename: "", ...part.parts ? { parts: part.parts.map((item, n) => numbered(item, (partId && partId + ".") + String(n))) } : {},
+});
+
+function fieldsOf(head: string) {
+  return head.replaceAll(/\r\n[ \t]+/gu, " ").split("\r\n").map(line => {
+    const separator = line.indexOf(": ");
+    return { name: line.slice(0, separator), value: line.slice(separator + 2) };
+  });
+}
+
+function decoded(raw: string) {
+  const bytes = decodeBase64(raw, "base64url");
+  if (encodeBase64(bytes, "base64url") !== raw) return;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch { return; }
+}
+
+function base64Text(content: string) {
+  const compact = content.replaceAll("\r\n", "");
+  const bytes = decodeBase64(compact, "base64");
+  return compact && encodeBase64(bytes, "base64") === compact ? new TextDecoder().decode(bytes) : undefined;
+}
+
+function boundaryOf(type: string) {
+  const [, quoted, bare] = /^multipart\/alternative;\s*boundary=(?:"([^"\r\n]{1,70})"|([\w'()+,./:=?-]{1,70}))$/i.exec(type) ?? [];
+  return quoted || bare;
+}
+
+export function draftPayload(raw: string): Payload {
+  const mime = new TextDecoder().decode(decodeBase64(raw, "base64url"));
+  const end = mime.indexOf("\r\n\r\n");
+  const headers = fieldsOf(mime.slice(0, end));
+  const content = mime.slice(end + 4);
+  const type = valueOf(headers, "content-type"), boundary = boundaryOf(type);
+  if (boundary) return { mimeType: "multipart/alternative", headers, parts: alternatives(content, boundary) ?? [] };
+  const encoded = valueOf(headers, "content-transfer-encoding").toLowerCase() === "base64";
+  return { mimeType: /^text\/html\b/i.test(type) ? "text/html" : "text/plain", headers, body: coded(encoded ? base64Text(content) ?? content : content) };
+}
+
+const required = ["from", "to", "date", "subject", "message-id", "mime-version", "content-type"];
+const allowed = new Set([...required, "content-transfer-encoding", "in-reply-to", "references", "list-unsubscribe", "list-unsubscribe-post"]);
+
+function validList(headers: readonly Field[]) {
+  const list = valueOf(headers, "list-unsubscribe"), post = valueOf(headers, "list-unsubscribe-post");
+  if (!headers.some(field => field.name.toLowerCase().startsWith("list-"))) return true;
+  return list.length <= 998 && /^<https:\/\/[a-z0-9.-]+(?::\d+)?\/[^<>\s#]+>$/iu.test(list) && post === "List-Unsubscribe=One-Click";
+}
+
+function alternatives(content: string, boundary: string): Part[] | undefined {
+  const pieces = ("\r\n" + content).split("\r\n--" + boundary);
+  if (pieces.length < 3 || !pieces[pieces.length - 1].startsWith("--")) return;
+  const parts: Part[] = [];
+  for (const piece of pieces.slice(1, -1)) {
+    const end = piece.indexOf("\r\n\r\n");
+    if (end < 0) return;
+    const headers = fieldsOf(piece.slice(2, end));
+    const [, mimeType] = /^(text\/(?:plain|html));\s*charset="?utf-8"?$/i.exec(valueOf(headers, "content-type")) ?? [];
+    const encoding = valueOf(headers, "content-transfer-encoding").toLowerCase();
+    const text = encoding === "base64" ? base64Text(piece.slice(end + 4)) : ["", "7bit", "8bit"].includes(encoding) ? piece.slice(end + 4) : undefined;
+    if (!mimeType || text === undefined) return;
+    parts.push({ mimeType: mimeType.toLowerCase(), headers, body: coded(text) });
+  }
+  return parts;
+}
+
+export function parseMime(raw: string) {
+  const mime = decoded(raw);
+  const end = mime?.indexOf("\r\n\r\n") ?? -1;
+  if (!mime || end < 1) return;
+  const headers = fieldsOf(mime.slice(0, end));
+  const content = mime.slice(end + 4);
+  const names = headers.map(field => field.name.toLowerCase());
+  const parent = valueOf(headers, "in-reply-to"), references = valueOf(headers, "references");
+  if (new Set(names).size !== names.length || !names.every(name => allowed.has(name)) || !required.every(name => valueOf(headers, name)) ||
+    !mailbox(valueOf(headers, "to")) || !S.is(messageId)(valueOf(headers, "message-id")) || valueOf(headers, "mime-version") !== "1.0" || !validList(headers) ||
+    names.includes("in-reply-to") && !S.is(messageId)(parent) || names.includes("references") && !references.split(/\s+/).every(S.is(messageId))) return;
+  const type = valueOf(headers, "content-type"), encoding = valueOf(headers, "content-transfer-encoding");
+  if (type === "text/plain; charset=UTF-8") {
+    const text = encoding === "base64" && !content.includes("\r\n\r\n") ? base64Text(content) : undefined;
+    const payload: Payload = { mimeType: "text/plain", headers, body: coded(text ?? "") };
+    return text === undefined ? undefined : { headers, text, html: "", payload };
+  }
+  const boundary = boundaryOf(type);
+  const parts = boundary ? alternatives(content, boundary) : undefined;
+  if (!parts?.length) return;
+  const payload: Payload = { mimeType: "multipart/alternative", headers, parts };
+  return { headers, text: plainIn(payload), html: markupIn(payload), payload };
+}
+
+export function outboundPayload({ account, to, subject, messageId: id, text, html, atMs }: SentMessage): Payload {
+  const headers = [
+    { name: "From", value: account }, { name: "To", value: to }, { name: "Date", value: new Date(atMs).toUTCString() }, { name: "Subject", value: subject },
+    { name: "Message-ID", value: id }, { name: "MIME-Version", value: "1.0" },
+  ];
+  if (!html) return { mimeType: "text/plain", headers: [...headers, { name: "Content-Type", value: "text/plain; charset=UTF-8" }], body: coded(text) };
+  return {
+    mimeType: "multipart/alternative", headers: [...headers, { name: "Content-Type", value: 'multipart/alternative; boundary="part-' + id.slice(1, 9) + '"' }],
+    parts: [{ mimeType: "text/plain", body: coded(text) }, { mimeType: "text/html", body: coded(html) }],
+  };
+}
+
+export function inboundPayload({ from, to, subject, messageId: id, inReplyTo, references, text, atMs, kind }: InboxMessage, recipient: string): Payload {
+  const report = kind === "bounce" || kind === "delay";
+  const headers = [
+    { name: "From", value: from }, { name: "To", value: to }, { name: "Date", value: new Date(atMs).toUTCString() }, { name: "Subject", value: subject },
+    { name: "Message-ID", value: id }, ...inReplyTo ? [{ name: "In-Reply-To", value: inReplyTo }] : [],
+    ...references.length ? [{ name: "References", value: references.join(" ") }] : [],
+    ...report || kind === "auto-reply" ? [{ name: "Auto-Submitted", value: "auto-replied" }] : [],
+  ];
+  const body = coded(text);
+  if (!report) return { mimeType: "text/plain", headers: [...headers, { name: "Content-Type", value: "text/plain; charset=UTF-8" }], body };
+  const [, code = "4.0.0"] = /\b[45]\d\d ([45]\.\d+\.\d+)\b/.exec(text) ?? [];
+  const status = ["Reporting-MTA: dns; " + from.split("@")[1], "", "Final-Recipient: rfc822; " + recipient, "Action: " + (kind === "bounce" ? "failed" : "delayed"),
+    "Status: " + code, "Diagnostic-Code: smtp; " + (/\b[45]\d\d [45]\.\d+\.\d+ [^.]*\./.exec(text)?.[0] ?? "")].join("\n");
+  return {
+    mimeType: "multipart/report",
+    headers: [...headers, { name: "X-Failed-Recipients", value: recipient }, { name: "Content-Type", value: 'multipart/report; boundary="report"; report-type=delivery-status' }],
+    parts: [{ mimeType: "text/plain", body }, { mimeType: "message/delivery-status", body: coded(status) }],
+  };
+}

@@ -2,6 +2,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import { createPngFixture } from "vibestack/emulate";
 import { etagOf, sha256 } from "./google-maps.host.ts";
 import { kindLabel, kindsInText, metersBetween, nearbyVenues, openingHours, placeFilter, placePhotos, placeStory, textRestriction, textVenues, venueById, venueCity, venueKinds, zoneAt, zoneOffset, type LatLng, type OpeningPeriod } from "./venues.vibe";
+import { fixedText, jsonText } from "../text.host.ts";
 
 export { metersBetween, openingHours, type LatLng, type OpeningPeriod };
 
@@ -122,7 +123,7 @@ const latLngOf = (value: unknown): LatLng | undefined => {
 };
 
 function json(status: number, body: unknown, type = "application/json"): MapsAnswer {
-  return { status, type, body: new TextEncoder().encode(JSON.stringify(body)) };
+  return { status, type, body: new TextEncoder().encode(jsonText(body)) };
 }
 
 export const googleError = (code: number, status: string, message: string): MapsAnswer => json(code, { error: { code, message, status } });
@@ -194,8 +195,8 @@ function geocode(seed: MapsSeed, url: URL): MapsAnswer {
 
 const seconds = (value: number) => `${Math.max(0, Math.round(value))}s`;
 const distanceText = (meters: number, imperial: boolean) => imperial
-  ? meters < 160.9 ? `${Math.round(meters * 3.28084)} ft` : `${(meters / 1609.344).toFixed(1)} mi`
-  : meters < 1000 ? `${Math.round(meters)} m` : `${(meters / 1000).toFixed(1)} km`;
+  ? meters < 160.9 ? `${Math.round(meters * 3.28084)} ft` : `${fixedText(meters / 1609.344, 1)} mi`
+  : meters < 1000 ? `${Math.round(meters)} m` : `${fixedText(meters / 1000, 1)} km`;
 const durationText = (secs: number) => {
   const minutes = Math.max(1, Math.round(secs / 60));
   const unit = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -229,7 +230,7 @@ function routed(asked: Record<string, unknown>, mask: string[][] | undefined): M
   const to = waypoint(asked.destination);
   const mode = asked.travelMode === undefined || asked.travelMode === "TRAVEL_MODE_UNSPECIFIED" ? "DRIVE" : asked.travelMode;
   if (from === undefined || to === undefined) return invalid("Origin and destination must be set to a location.latLng or a known placeId.");
-  if (typeof mode !== "string" || !Object.hasOwn(speeds, mode)) return invalid(`Invalid value at 'travel_mode' (type.googleapis.com/google.maps.routing.v2.RouteTravelMode), ${JSON.stringify(mode)}`);
+  if (typeof mode !== "string" || !Object.hasOwn(speeds, mode)) return invalid(`Invalid value at 'travel_mode' (type.googleapis.com/google.maps.routing.v2.RouteTravelMode), ${jsonText(mode)}`);
   if (asked.routingPreference !== undefined && mode !== "DRIVE" && mode !== "TWO_WHEELER") return invalid("Routing preference can only be specified when travel_mode is DRIVE or TWO_WHEELER.");
   if (asked.computeAlternativeRoutes === true && Array.isArray(asked.intermediates) && asked.intermediates.length > 0) return invalid("Alternative routes are not supported for requests with intermediate waypoints.");
   const imperial = asked.units === "IMPERIAL";
@@ -323,7 +324,7 @@ function decoded(text: string): string | undefined {
 const integerQuery = (url: URL, name: string, field: string): number | MapsAnswer | undefined => {
   const value = url.searchParams.get(name);
   if (value === null) return undefined;
-  if (!/^-?\d{1,9}$/.test(value)) return invalid(`Invalid value at '${field}' (TYPE_INT32), ${JSON.stringify(value)}`);
+  if (!/^-?\d{1,9}$/.test(value)) return invalid(`Invalid value at '${field}' (TYPE_INT32), ${jsonText(value)}`);
   return Number(value) >= 1 && Number(value) <= 4800 ? Number(value) : invalid(`${name} must be an integer between 1 and 4800, inclusively.`);
 };
 
@@ -334,7 +335,7 @@ export function photoMedia(known: boolean, id: string, index: number, url: URL, 
   if (typeof width === "object") return width;
   if (typeof height === "object") return height;
   if (width === undefined && height === undefined) return invalid("You must specify either maxHeightPx or maxWidthPx.");
-  if (!["true", "false", "1", "0"].includes(skip)) return invalid(`Invalid value at 'skip_http_redirect' (TYPE_BOOL), ${JSON.stringify(skip)}`);
+  if (!["true", "false", "1", "0"].includes(skip)) return invalid(`Invalid value at 'skip_http_redirect' (TYPE_BOOL), ${jsonText(skip)}`);
   const photo = known ? placePhotos(id)[index] : undefined;
   if (photo === undefined) return invalid("The photo resource in the request is invalid.");
   const scale = Math.min(1, (width ?? Infinity) / photo.widthPx, (height ?? Infinity) / photo.heightPx);
@@ -375,7 +376,7 @@ export function googleMaps(method: string, url: URL, headers: IncomingHttpHeader
   if (method === "GET" && detail !== null) {
     const id = decoded(detail[1]);
     if (id === undefined) return json(400, { error: "Invalid local fixture request" }, "application/json; charset=utf-8");
-    if (!validPlaceId(id)) return invalid(`Not a valid Place ID: ${JSON.stringify(id)}`);
+    if (!validPlaceId(id)) return invalid(`Not a valid Place ID: ${jsonText(id)}`);
     const place = qaMaps.places.find((one) => one.id === id);
     const found = place === undefined ? venueById(id)?.json() : googlePlace(place);
     return found === undefined ? googleError(404, "NOT_FOUND", "Requested entity was not found.") : json(200, project(found, fieldMask(headers, url)));

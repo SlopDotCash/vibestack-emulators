@@ -1,0 +1,756 @@
+// spec/index.md, "Story: Rehearse a market"
+import {
+  crowdsCompany, dailySends, happens, isWaking, isWorkingTime, mayInvite, mayReply, passesSendCap, replyChance, reputationAfter, retryHours,
+  draw, seesMail, spamFolderBelow, unreached, weeklyInvites, withFact, type Invitation, type MailFact, type Standing,
+} from "../../gen/index.ts";
+import {
+  awayNote, busySlot, convinced, declined, delayed, doubts, failed, interested, isRelevant, later, loopbackLinks, offersOptOut, referral, stops, thanks,
+} from "./copy.vibe";
+import {
+  dayMs, hexOf, hourMs, markOf, pick, type Channel, type Company, type Fault, type FaultKind, type InboxMessage, type Persona, type Person, type Scenario,
+} from "./scenario.vibe";
+
+export type TouchKind = "send" | "invite" | "message" | "follow" | "like" | "comment" | "book" | "cancel";
+export type Touch = {
+  readonly channel: Channel; readonly kind: TouchKind; readonly account: string; readonly to: string; readonly threadId?: string;
+  readonly messageId?: string; readonly subject?: string; readonly text?: string; readonly html?: string; readonly atMs?: number;
+  readonly suppress?: boolean;
+};
+export const outcomes = ["silent", "positive", "negative", "stop", "bounce"] as const;
+export type Outcome = typeof outcomes[number];
+type Force = { readonly outcome: Outcome; readonly channel?: Channel };
+export type Refusal = Extract<FaultKind, "provider-down" | "session-expired" | "throttle" | "lost-receipt"> | "unsupported" | "invalid" | "past" |
+  "unknown-recipient" | "unknown-thread" | "not-connected" | "already-connected" | "already-following" | "invitation-pending" | "invite-cap" |
+  "cooldown" | "nothing-to-cancel" | "suppressed";
+export type Receipt = { readonly accepted: true; readonly id: string; readonly threadId: string; readonly messageId: string } |
+  { readonly accepted: false; readonly reason: Refusal };
+export type Rule = "after-stop" | "after-bounce" | "duplicate-first-email" | "second-person-same-company-within-48h" | "duplicate-invite" |
+  "invite-cap" | "send-cap" | "outside-hours" | "no-opt-out" | "unanswered-second-message";
+export type Violation = { readonly rule: Rule; readonly account: string; readonly to: string; readonly atMs: number; readonly detail: string };
+export type SentMessage = {
+  readonly id: string; readonly account: string; readonly channel: Channel; readonly kind: TouchKind; readonly threadId: string; readonly messageId: string;
+  readonly to: string; readonly subject: string; readonly text: string; readonly html: string; readonly atMs: number;
+};
+export type MarketEvent = {
+  readonly seq: number; readonly atMs: number; readonly account: string; readonly channel: Channel; readonly to: string;
+  readonly type: InboxMessage["kind"] | "touch" | "scheduled" | "refused" | "delivered" | "decline" | "spam-report" | "no-answer";
+  readonly personId: string | null; readonly touchId: string; readonly threadId: string; readonly detail: string; readonly message: InboxMessage | null;
+};
+export type MarketFetch = {
+  readonly atMs: number; readonly profile: "scanner" | "proxy" | "open" | "click" | "webhook"; readonly url: string; readonly userAgent: string;
+  readonly account: string; readonly messageId: string; readonly personId: string; readonly body?: string;
+};
+export type MailboxAnswer = {
+  readonly answer: "accepts" | "accepts-all" | "refused" | "full" | "no-server" | "no-answer"; readonly bouncedAtMs: number | null;
+};
+export type Webhook = { readonly url: string; readonly body: string; readonly userAgent: string; readonly account: string; readonly delayMs: number };
+export type VendorPerson = Omit<Person, "emailState" | "persona" | "role">;
+export type PersonTruth = Pick<Person, "id" | "email" | "emailState" | "persona" | "role"> &
+  { readonly stoppedAtMs: number | null; readonly reportedSpam: boolean; readonly awayUntilMs: number | null };
+export type Observer = { readonly event?: (row: MarketEvent) => void; readonly fetch?: (row: MarketFetch) => void };
+export type FaultOptions = { readonly fromMs?: number; readonly toMs?: number; readonly rate?: number; readonly channel?: Channel };
+
+type Task = { readonly dueMs: number; readonly seq: number; readonly run: () => void };
+type Human = {
+  readonly person: Person; readonly company: Company; readonly awayUntilMs: number; readonly told: Set<string>; readonly turns: Map<string, number>;
+  stoppedAtMs: number | null; stoppedBy: string; reported: boolean; warm: boolean; keen: boolean;
+};
+type Party = { readonly delivered: SentMessage[]; lastOut: number; lastIn: number; answers: number; closed: boolean };
+type Conversation = { readonly account: string; readonly messageIds: string[]; readonly parties: Map<string, Party> };
+type Relation = { invite: Invitation; inviteId: string; sinceMs: number; following: boolean; conversation: string };
+type Sent = { readonly row: SentMessage; readonly human: Human | undefined; readonly order: number; readonly forced?: Outcome; standing: Standing };
+
+const minuteMs = 60_000;
+const halfHourMs = 30 * minuteMs;
+export const hostZone = "America/New_York";
+const social: readonly TouchKind[] = ["message", "follow", "like", "comment"];
+const offered: Record<Channel, readonly TouchKind[]> = {
+  email: ["send"], linkedin: [...social, "invite", "cancel"], facebook: [...social, "invite", "cancel"],
+  x: social, instagram: social, tiktok: social, call: ["send"], meeting: ["book", "cancel"],
+};
+type Temper = { readonly reply: number; readonly accept: number; readonly follow: number; readonly click: number; readonly hours: readonly [number, number] };
+const tempers: Record<Persona, Temper> = {
+  eager: { reply: 640, accept: 640, follow: 500, click: 500, hours: [1, 6] }, busy: { reply: 280, accept: 420, follow: 150, click: 120, hours: [24, 72] },
+  sceptic: { reply: 420, accept: 320, follow: 120, click: 200, hours: [4, 24] }, referrer: { reply: 640, accept: 560, follow: 300, click: 150, hours: [6, 30] },
+  stopper: { reply: 640, accept: 100, follow: 0, click: 0, hours: [1, 3] }, silent: { reply: 0, accept: 100, follow: 40, click: 30, hours: [24, 72] },
+  away: { reply: 900, accept: 500, follow: 200, click: 200, hours: [2, 10] }, "spam-reporter": { reply: 560, accept: 40, follow: 0, click: 0, hours: [1, 5] },
+};
+const networks: readonly Channel[] = ["linkedin", "x", "instagram", "tiktok", "facebook"];
+const agents: Record<Exclude<MarketFetch["profile"], "webhook">, string> = {
+  scanner: "Mozilla/5.0 (compatible; MailLinkScanner/1.0)", proxy: "Mozilla/5.0 (Windows NT 5.1; rv:11.0) Gecko Firefox/11.0 (via ggpht.com GoogleImageProxy)",
+  open: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+  click: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+};
+
+const clocks = new Map<string, Intl.DateTimeFormat>();
+const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+export function localTime(atMs: number, timeZone: string) {
+  let clock = clocks.get(timeZone);
+  if (!clock) {
+    clock = new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    clocks.set(timeZone, clock);
+  }
+  const parts = new Map(clock.formatToParts(atMs).map(part => [part.type, part.value] as const));
+  return { weekday: weekdays.indexOf(parts.get("weekday") ?? ""), hour: Number(parts.get("hour")), minute: Number(parts.get("minute")) };
+}
+
+// spec/index.md, "Story: Rehearse a market / People answer while awake and expect mail in working hours"
+function whenAwake(atMs: number, timeZone: string, lateMinutes: number) {
+  let due = atMs;
+  for (let tries = 0; tries < 4; tries++) {
+    const { hour, minute } = localTime(due, timeZone);
+    if (isWaking(hour)) return due;
+    due += (32 - hour) % 24 * hourMs + (lateMinutes - minute) * minuteMs;
+  }
+  return due;
+}
+
+const outsider = (): Party => ({ delivered: [], lastOut: -1, lastIn: -1, answers: 0, closed: false });
+function partyOf(conversation: Conversation | undefined, key: string) {
+  const known = conversation?.parties.get(key);
+  if (known) return known;
+  const fresh = outsider();
+  conversation?.parties.set(key, fresh);
+  return fresh;
+}
+
+function createQueue() {
+  const items: Task[] = [];
+  const before = (a: number, b: number) => items[a].dueMs - items[b].dueMs || items[a].seq - items[b].seq;
+  const swap = (a: number, b: number) => { [items[a], items[b]] = [items[b], items[a]]; };
+  return {
+    size: () => items.length,
+    dueMs: () => items.length ? items[0].dueMs : Infinity,
+    push(task: Task) {
+      let at = items.push(task) - 1;
+      while (at > 0 && before(at, (at - 1) >> 1) < 0) {
+        swap(at, (at - 1) >> 1);
+        at = (at - 1) >> 1;
+      }
+    },
+    pop() {
+      swap(0, items.length - 1);
+      const task = items.pop();
+      let at = 0;
+      while (true) {
+        let least = at;
+        for (const child of [2 * at + 1, 2 * at + 2]) if (child < items.length && before(child, least) < 0) least = child;
+        if (least === at) return task;
+        swap(at, least);
+        at = least;
+      }
+    },
+  };
+}
+
+const handleOf = (to: string) => to.trim().toLowerCase().replace(/[?#].*$/, "").replace(/\/+$/, "").split("/").at(-1)?.replace(/^@/, "") ?? "";
+const hostOf = (address: string) => address.split("@").at(1) ?? "market.example";
+
+function open(scenario: Scenario) {
+  const { seed, startMs } = scenario;
+  const companies = new Map(scenario.companies.map(row => [row.id, row] as const));
+  const domains = new Map(scenario.companies.map(row => [row.domain, row] as const));
+  const names = new Map<string, Human>();
+  const humans: Human[] = [];
+  for (const person of scenario.people) {
+    const company = companies.get(person.companyId);
+    if (!company) continue;
+    const human: Human = {
+      person, company, awayUntilMs: person.persona === "away" ? startMs + (3 + draw(markOf(seed, person.id, "away")) % 7) * dayMs : 0,
+      told: new Set(), turns: new Map(), stoppedAtMs: null, stoppedBy: "", reported: false, warm: false, keen: false,
+    };
+    humans.push(human);
+    for (const name of [person.id, person.email, ...person.phone ? [person.phone] : []]) names.set(name.toLowerCase(), human);
+    for (const [channel, handle] of Object.entries(person.handles)) names.set(channel + ":" + handle.toLowerCase(), human);
+  }
+  const conversations = new Map<string, Conversation>();
+  const mail = scenario.history.toSorted((a, b) => a.atMs - b.atMs);
+  for (const row of mail) {
+    const conversation = conversations.get(row.threadId) ?? { account: row.account.toLowerCase(), messageIds: [], parties: new Map<string, Party>() };
+    conversations.set(row.threadId, conversation);
+    conversation.messageIds.push(row.messageId);
+    const human = names.get(row.from.toLowerCase()) ?? names.get(row.channel + ":" + handleOf(row.from));
+    const party = partyOf(conversation, human?.person.id ?? row.from.toLowerCase());
+    party.lastIn = 0;
+    party.answers++;
+    if (human && row.kind === "stop") Object.assign(human, { stoppedAtMs: row.atMs, stoppedBy: row.account });
+  }
+  return {
+    scenario, companies, domains, humans, names, conversations, mail, nowMs: startMs, seq: 0, queue: createQueue(),
+    timeline: [] as MarketEvent[], violations: [] as Violation[], sent: [] as SentMessage[], fetches: [] as MarketFetch[], faults: [...scenario.faults],
+    relations: new Map<string, Relation>(), reputations: new Map<string, number>(), bounced: new Map<string, number>(), referred: new Set<string>(),
+    firsts: new Map<string, { to: string; atMs: number; human: Human | undefined }[]>(), invites: new Map<string, number[]>(),
+    forced: new Map<string, Force>(), strangers: new Map<string, { stoppedAtMs: number; stoppedBy: string }>(),
+    calls: new Map<string, Map<number, number>>(),
+  };
+}
+
+export function createMarket(initial: Scenario) {
+  let world = open(initial);
+  let runs = 1;
+  const watchers = new Set<() => void>();
+  const observers = new Set<Observer>();
+  const markFor = (human: Human, channel: Channel, turn: number, label: string) => markOf(world.scenario.seed, human.person.id, channel, turn, label);
+  const at = (dueMs: number, run: () => void) => { world.queue.push({ dueMs: Math.max(dueMs, world.nowMs), seq: ++world.seq, run }); };
+
+  function newId() {
+    world.seq++;
+    return hexOf(markOf(world.scenario.seed, "id", world.seq)) + hexOf(world.seq);
+  }
+
+  function note(type: MarketEvent["type"], { row, human }: Pick<Sent, "row" | "human">, detail = "", message: InboxMessage | null = null) {
+    const event: MarketEvent = {
+      seq: ++world.seq, atMs: world.nowMs, type, account: row.account, channel: row.channel, to: row.to, personId: human?.person.id ?? null,
+      touchId: row.id, threadId: row.threadId, detail, message,
+    };
+    world.timeline.push(event);
+    for (const observer of observers) observer.event?.(event);
+  }
+
+  function breach(rule: Rule, { account, to }: SentMessage, detail: string) {
+    world.violations.push({ rule, account, to, atMs: world.nowMs, detail });
+  }
+
+  function faulty(kind: FaultKind, channel: Channel, label: string) {
+    return world.faults.some((fault, n) => fault.kind === kind && fault.fromMs <= world.nowMs && world.nowMs < fault.toMs &&
+      (!fault.channel || fault.channel === channel) && happens(markOf(world.scenario.seed, "fault", kind, n, label), Math.round((fault.rate ?? 1) * 1000)));
+  }
+
+  const reputation = (account: string) => world.reputations.get(account) ?? 100;
+  function learn(sent: Sent, fact: MailFact) {
+    sent.standing = withFact(sent.standing, fact);
+    world.reputations.set(sent.row.account, reputationAfter(reputation(sent.row.account), fact));
+  }
+
+  function relation(account: string, human: Human, channel: Channel) {
+    const id = [account, channel, human.person.id].join("\n");
+    const known = world.relations.get(id);
+    if (known) return known;
+    const fresh: Relation = { invite: "Uninvited", inviteId: "", sinceMs: 0, following: false, conversation: "" };
+    world.relations.set(id, fresh);
+    return fresh;
+  }
+
+  // spec/index.md, "Story: Rehearse a market / Nobody replies before delivery"
+  // spec/index.md, "Story: Rehearse a market / Nobody replies after STOP"
+  // spec/index.md, "Story: Rehearse a market / A hard bounce never replies"
+  function canAnswer({ row, human, standing }: Sent) {
+    return mayReply({
+      delivered: standing.delivered, stopped: standing.stopped || (human ? human.stoppedAtMs !== null || human.reported : world.strangers.has(row.to)),
+      bounced: standing.bounced || row.channel === "email" && world.bounced.has(row.to),
+    });
+  }
+
+  const party = ({ row, human }: Pick<Sent, "row" | "human">) => partyOf(world.conversations.get(row.threadId), human?.person.id ?? row.to);
+
+  function callsOf(account: string) {
+    const known = world.calls.get(account) ?? new Map<number, number>();
+    world.calls.set(account, known);
+    return known;
+  }
+
+  // spec/index.md, "Story: Rehearse a market / People answer while awake and expect mail in working hours"
+  function free(account: string, startMs: number, minutes: number, exceptMs?: number) {
+    const { weekday, hour } = localTime(startMs, hostZone);
+    return startMs > world.nowMs && startMs % halfHourMs === 0 && weekday > 0 && weekday < 6 && hour >= 9 && hour < 17 &&
+      ![...callsOf(account)].some(([otherMs, length]) => otherMs !== exceptMs && otherMs < startMs + minutes * minuteMs && startMs < otherMs + length * minuteMs);
+  }
+
+  function nextCall(account: string, timeZone: string) {
+    const fromMs = Math.ceil((world.nowMs + 2 * dayMs) / halfHourMs) * halfHourMs;
+    let otherwise = 0;
+    for (let startMs = fromMs; startMs < fromMs + 21 * dayMs; startMs += halfHourMs) {
+      if (!free(account, startMs, 30)) continue;
+      if (isWaking(localTime(startMs, timeZone).hour)) return startMs;
+      otherwise ||= startMs;
+    }
+    return otherwise;
+  }
+
+  function receive(sent: Sent, kind: InboxMessage["kind"], text: string, from: string, subject = sent.row.subject && "Re: " + sent.row.subject.replace(/^(?:re:\s*)+/i, "")) {
+    const { account, channel, threadId, messageId } = sent.row;
+    const thread = world.conversations.get(threadId);
+    const id = newId();
+    const earlier = thread?.messageIds ?? [];
+    const message: InboxMessage = {
+      id, account, channel, threadId, messageId: "<" + id + "@" + hostOf(from) + ">", inReplyTo: messageId, references: earlier.slice(0, earlier.indexOf(messageId) + 1),
+      from, to: account, subject, text, atMs: world.nowMs, kind,
+    };
+    thread?.messageIds.push(message.messageId);
+    world.mail.push(message);
+    note(kind, sent, text, message);
+  }
+
+  const handleIn = ({ person }: Human, wanted: Channel) => Object.entries(person.handles).find(([channel]) => channel === wanted)?.[1];
+  const addressFor = ({ row, human }: Sent) => row.channel === "email" || !human ? row.to : handleIn(human, row.channel) ?? human.person.email;
+
+  function answer(sent: Sent, kind: InboxMessage["kind"], text: string, subject?: string) {
+    const own = party(sent);
+    if (own.closed || !canAnswer(sent) || own.lastIn > sent.order) return false;
+    receive({ ...sent, row: own.delivered.at(-1) ?? sent.row }, kind, text, addressFor(sent), subject);
+    own.lastIn = ++world.seq;
+    own.answers++;
+    return true;
+  }
+
+  function fetchAt(dueMs: number, profile: keyof typeof agents, urls: readonly string[], { row }: Sent, human: Human) {
+    urls.forEach((url, n) => at(dueMs + n * 700, () => {
+      const visit: MarketFetch = {
+        atMs: world.nowMs, profile, url, userAgent: agents[profile], account: row.account, messageId: row.messageId, personId: human.person.id,
+      };
+      world.fetches.push(visit);
+      for (const observer of observers) observer.fetch?.(visit);
+    }));
+  }
+
+  function colleague({ person, company }: Human) {
+    const rank = ["buyer", "champion", "user", "blocker", "assistant"];
+    return world.humans.filter(row => row.company === company && row.person !== person && row.stoppedAtMs === null)
+      .toSorted((a, b) => rank.indexOf(a.person.role) - rank.indexOf(b.person.role)).at(0)?.person;
+  }
+
+  function stop(sent: Sent) {
+    const { row, human } = sent;
+    const fact = { stoppedAtMs: world.nowMs, stoppedBy: row.account };
+    if (human) Object.assign(human, fact);
+    else world.strangers.set(row.to, fact);
+    learn(sent, "Stopped");
+  }
+
+  function comply(sent: Sent) {
+    const { human, forced } = sent;
+    if (forced === "silent") return;
+    if (human) excuse(sent, human);
+    const dueMs = Math.max(world.nowMs, human?.awayUntilMs ?? 0) + hourMs;
+    at(human ? whenAwake(dueMs, human.person.timeZone, 15) : dueMs, () => {
+      if (forced === "stop" && answer(sent, "stop", stops[0])) stop(sent);
+      if (forced === "positive" && answer(sent, "reply", interested[0]) && human) human.keen = true;
+      if (forced === "negative" && answer(sent, "reply", declined[0])) party(sent).closed = true;
+    });
+  }
+
+  function excuse(sent: Sent, human: Human) {
+    const { row } = sent;
+    const { person, awayUntilMs, told } = human;
+    if (row.channel !== "email" || world.nowMs >= awayUntilMs || told.has(row.account) || !canAnswer(sent)) return;
+    told.add(row.account);
+    const mark = markFor(human, row.channel, human.turns.get(row.channel) ?? 0, "note");
+    at(world.nowMs + (20 + draw(mark) % 70) * 1000, () => {
+      if (canAnswer(sent)) receive(sent, "auto-reply", awayNote(person, new Date(awayUntilMs).toISOString().slice(0, 10)), person.email, "Automatic reply: " + row.subject);
+    });
+  }
+
+  const wills = ({ forced }: Sent, natural: boolean) => forced ? forced === "positive" : natural;
+  const refuses = ({ forced }: Sent, natural: boolean) => forced ? forced === "negative" : natural;
+
+  function respond(sent: Sent, human: Human, mark: (label: string) => number) {
+    const { row } = sent;
+    const { person } = human;
+    const own = party(sent);
+    const say = (lines: readonly [string, ...string[]]) => pick(mark("words"), lines);
+    if (person.persona === "stopper") {
+      if (answer(sent, "stop", say(stops))) stop(sent);
+      return;
+    }
+    if (person.persona === "spam-reporter") {
+      if (!canAnswer(sent)) return;
+      human.reported = true;
+      learn(sent, "SpamReported");
+      note("spam-report", sent);
+      return;
+    }
+    const next = person.persona === "referrer" ? colleague(human) : undefined;
+    if (next) {
+      if (own.answers) {
+        answer(sent, "reply", say(thanks));
+        own.closed = true;
+      } else if (answer(sent, "reply", referral(next))) world.referred.add(row.account + "\n" + next.id);
+      return;
+    }
+    if (own.answers === 0) {
+      const lines = person.persona === "sceptic" ? doubts : person.persona === "busy" ? later : interested;
+      if (answer(sent, "reply", say(lines)) && person.persona !== "sceptic") human.keen = true;
+      return;
+    }
+    if (person.persona === "sceptic" && !human.keen) {
+      human.keen = happens(mark("convinced"), 600);
+      answer(sent, "reply", say(human.keen ? convinced : declined));
+      own.closed = !human.keen;
+      return;
+    }
+    const call = nextCall(row.account, person.timeZone);
+    if (!call || !answer(sent, "booking", person.name + " booked a 30 minute call for " + new Date(call).toISOString() + ".", "Accepted: 30 minute call")) return;
+    callsOf(row.account).set(call, 30);
+    own.closed = true;
+  }
+
+  // spec/index.md, "Story: Rehearse a market / The same seed gives the same outcome"
+  function react(sent: Sent, human: Human) {
+    const { row } = sent;
+    const { person, company } = human;
+    const temper = tempers[person.persona];
+    const turn = human.turns.get(row.channel) ?? 0;
+    const mark = (label: string) => markFor(human, row.channel, turn, label);
+    const local = localTime(world.nowMs, person.timeZone);
+    const copy = [row.subject, row.text, row.html.replace(/<[^>]*>/g, " ")].join(" ");
+    const hostile = person.persona === "stopper" || person.persona === "spam-reporter";
+    const relevant = isRelevant(copy, person, company);
+    const standing = row.channel === "email" ? reputation(row.account) : 100;
+    const chance = replyChance(row.kind === "comment" ? Math.floor(temper.reply / 3) : temper.reply, hostile ? !relevant : relevant,
+      human.warm && !hostile, isWorkingTime(local.weekday, local.hour), standing);
+    const { images, links } = loopbackLinks(row.html);
+    if (row.channel === "email") {
+      if (happens(markOf(world.scenario.seed, company.id, "scanner"), 450)) fetchAt(world.nowMs + 2000, "scanner", [...images, ...links], sent, human);
+      if (happens(markOf(world.scenario.seed, person.id, "proxy"), 400)) fetchAt(world.nowMs + 25_000, "proxy", images, sent, human);
+      excuse(sent, human);
+    }
+    const [soonest, latest] = temper.hours;
+    const quick = row.channel === "call" || party(sent).answers > 0;
+    const wait = quick ? (2 + draw(mark("wait")) % 180) * minuteMs : soonest * hourMs + Math.floor(draw(mark("wait")) * (latest - soonest) * hourMs / 1000);
+    const readyMs = whenAwake(Math.max(world.nowMs, human.awayUntilMs) + wait, person.timeZone, draw(mark("late")) % 50);
+    const answers = happens(mark("reply"), chance);
+    const opens = answers || happens(mark("open"), person.persona === "silent" ? 350 : 800);
+    if (row.channel === "email" && opens && standing >= spamFolderBelow && canAnswer(sent)) {
+      const openMs = Math.max(world.nowMs, readyMs - 5 * minuteMs);
+      fetchAt(openMs, "open", images, sent, human);
+      if (links.length && happens(mark("click"), temper.click)) fetchAt(openMs + 40_000, "click", links.slice(0, 1), sent, human);
+      if (happens(mark("again"), 250)) fetchAt(whenAwake(openMs + 26 * hourMs, person.timeZone, 5), "open", images, sent, human);
+    }
+    if (answers) at(readyMs, () => respond(sent, human, mark));
+  }
+
+  function bounce(sent: Sent, reason: string) {
+    learn(sent, "HardBounced");
+    world.bounced.set(sent.row.to, world.nowMs);
+    receive(sent, "bounce", failed(sent.row.to, reason), "mailer-daemon@" + hostOf(sent.row.account), "Delivery Status Notification (Failure)");
+  }
+
+  function deliver(sent: Sent, attempt: number) {
+    const { row, human } = sent;
+    if (sent.forced) return sent.forced === "bounce" ? bounce(sent, "550 5.1.1 The address does not exist.") : arrive(sent);
+    if (attempt === 0 && faulty("bounce-storm", row.channel, row.id)) return bounce(sent, "550 5.7.1 The message was rejected by policy.");
+    const company = human?.company ?? world.domains.get(hostOf(row.to));
+    if (!company || company.mx === null) return bounce(sent, "550 5.1.2 The domain was not found.");
+    if (human ? human.person.emailState === "invalid" : !company.catchAll) return bounce(sent, "550 5.1.1 The address does not exist.");
+    if (human?.person.emailState === "full" && (attempt === 0 || !happens(markOf(world.scenario.seed, human.person.id, "mailbox", row.id, attempt), 400))) {
+      if (attempt === retryHours.length) return bounce(sent, "552 5.2.2 The mailbox is full.");
+      if (attempt === 0) receive(sent, "delay", delayed(row.to), "mailer-daemon@" + hostOf(row.account), "Delivery Status Notification (Delay)");
+      at(row.atMs + retryHours[attempt] * hourMs, () => deliver(sent, attempt + 1));
+      return;
+    }
+    arrive(sent);
+  }
+
+  function arrive(sent: Sent) {
+    const { row, human } = sent;
+    learn(sent, "Delivered");
+    note("delivered", sent);
+    party(sent).delivered.push(row);
+    if (sent.forced) return comply(sent);
+    if (!human) return;
+    if (row.channel === "email" && human.person.emailState === "catch-all" && !happens(markOf(world.scenario.seed, human.person.id, "lands"), 600)) return;
+    react(sent, human);
+  }
+
+  function reviewBounce(row: SentMessage) {
+    const bouncedAt = row.channel === "email" ? world.bounced.get(row.to) : undefined;
+    if (bouncedAt !== undefined) breach("after-bounce", row, "The address bounced at " + new Date(bouncedAt).toISOString() + ".");
+    return bouncedAt !== undefined;
+  }
+
+  // spec/index.md, "Story: Rehearse a market / A second person at a company waits 48 hours, and an account sends at most 50 emails a day"
+  function reviewEmail({ row, human }: Sent, started: boolean, prompted: boolean) {
+    const firsts = world.firsts.get(row.account) ?? [];
+    world.firsts.set(row.account, firsts);
+    const known = firsts.some(item => item.to === row.to);
+    const recent = world.sent.filter(item => item.channel === "email" && item.account === row.account && item.atMs > world.nowMs - dayMs).length;
+    reviewBounce(row);
+    if (!passesSendCap(recent)) breach("send-cap", row, "This is email " + (recent + 1) + " in 24 hours. The cap is " + dailySends + ".");
+    if (known && started) breach("duplicate-first-email", row, "The account already wrote to this address in another thread.");
+    if (known || prompted) return;
+    if (!offersOptOut(row.text + " " + row.html)) breach("no-opt-out", row, "The first email does not say how to opt out.");
+    const near = human && firsts.findLast(item => item.human && item.human !== human && item.human.company === human.company);
+    if (near && crowdsCompany(Math.floor((world.nowMs - near.atMs) / hourMs), world.referred.has(row.account + "\n" + human.person.id))) {
+      breach("second-person-same-company-within-48h", row, near.to + " at " + human.company.name + " was first written to at " + new Date(near.atMs).toISOString() + ".");
+    }
+    firsts.push({ to: row.to, atMs: world.nowMs, human });
+  }
+
+  // spec/index.md, "Story: Rehearse a market / A repeated invitation while one is pending is refused"
+  function invite(sent: Sent, human: Human): Refusal | undefined {
+    const { row } = sent;
+    const link = relation(row.account, human, row.channel);
+    const sentAt = (world.invites.get(row.account) ?? []).filter(ms => ms > world.nowMs - 7 * dayMs);
+    if (!mayInvite(link.invite, Math.floor((world.nowMs - link.sinceMs) / dayMs), sentAt.length)) {
+      if (link.invite === "Connected") return "already-connected";
+      if (link.invite === "Invited") {
+        breach("duplicate-invite", row, "An invitation from this account has been pending since " + new Date(link.sinceMs).toISOString() + ".");
+        return "invitation-pending";
+      }
+      if (sentAt.length < weeklyInvites) return "cooldown";
+      breach("invite-cap", row, "The account already sent " + sentAt.length + " invitations in seven days.");
+      return "invite-cap";
+    }
+    world.invites.set(row.account, [...sentAt, world.nowMs]);
+    Object.assign(link, { invite: "Invited", inviteId: row.id, sinceMs: world.nowMs });
+    const { person, company } = human;
+    const mark = (label: string) => markFor(human, row.channel, human.turns.get(row.channel) ?? 0, label);
+    const local = localTime(world.nowMs, person.timeZone);
+    const chance = replyChance(tempers[person.persona].accept, isRelevant(row.text, person, company), human.warm, isWorkingTime(local.weekday, local.hour), 100);
+    const accepts = wills(sent, happens(mark("accept"), chance));
+    if (!accepts && !refuses(sent, happens(mark("decline"), 400))) return;
+    const wait = (2 + draw(mark("wait")) % 58) * hourMs;
+    at(whenAwake(Math.max(world.nowMs, human.awayUntilMs) + wait, person.timeZone, draw(mark("late")) % 50), () => {
+      if (link.invite !== "Invited" || link.inviteId !== row.id || !canAnswer(sent)) return;
+      Object.assign(link, { invite: accepts ? "Connected" : "Declined", sinceMs: world.nowMs });
+      if (!accepts) return note("decline", sent);
+      human.warm = true;
+      receive(sent, "accept", person.name + " accepted your invitation.", addressFor(sent), "");
+    });
+    return;
+  }
+
+  function follow(sent: Sent, human: Human): Refusal | undefined {
+    const link = relation(sent.row.account, human, sent.row.channel);
+    if (link.following) return "already-following";
+    link.following = true;
+    const mark = markFor(human, sent.row.channel, human.turns.get(sent.row.channel) ?? 0, "follow");
+    if (wills(sent, happens(mark, tempers[human.person.persona].follow))) {
+      at(whenAwake(Math.max(world.nowMs, human.awayUntilMs) + (1 + draw(mark) % 30) * hourMs, human.person.timeZone, 12), () => {
+        if (!canAnswer(sent)) return;
+        human.warm = true;
+        receive(sent, "follow-back", human.person.name + " followed you back.", addressFor(sent), "");
+      });
+    }
+    return;
+  }
+
+  function book(sent: Sent, human: Human) {
+    const mark = (label: string) => markFor(human, "meeting", human.turns.get("meeting") ?? 0, label);
+    const accepts = wills(sent, happens(mark("book"), human.keen ? 900 : human.warm ? 450 : 120));
+    if (!accepts && !refuses(sent, human.person.persona !== "silent")) return;
+    const { person } = human;
+    at(whenAwake(Math.max(world.nowMs, human.awayUntilMs) + (10 + draw(mark("wait")) % 300) * minuteMs, person.timeZone, 15), () => {
+      if (accepts) answer(sent, "booking", person.name + " accepted the invitation.", "Accepted: " + (sent.row.subject || "Meeting"));
+      else answer(sent, "reply", busySlot);
+    });
+  }
+
+  function cancel(sent: Sent, human: Human): Refusal | undefined {
+    const { row } = sent;
+    if (row.channel === "meeting") {
+      const own = party(sent);
+      if (own.lastOut < 0 || own.closed) return "nothing-to-cancel";
+      own.closed = true;
+      return;
+    }
+    const link = relation(row.account, human, row.channel);
+    if (link.invite !== "Invited") return "nothing-to-cancel";
+    Object.assign(link, { invite: "Withdrawn", sinceMs: world.nowMs });
+    return;
+  }
+
+  function perform(row: SentMessage, human: Human | undefined, forced?: Outcome, suppress = false): Refusal | undefined {
+    const { channel, kind, account, to } = row;
+    const sent: Sent = { row, human, forced, order: ++world.seq, standing: unreached };
+    const blocked = (["provider-down", "session-expired", "throttle"] as const).find(fault => faulty(fault, channel, row.id));
+    if (blocked) return blocked;
+    if (human ? networks.includes(channel) && !handleIn(human, channel) : channel !== "email" && !(forced && (kind === "message" || kind === "comment"))) return "unknown-recipient";
+    const known = world.conversations.get(row.threadId);
+    if (known && !seesMail(known.account, account)) return "unknown-thread";
+    if (kind === "cancel") {
+      const reason = human && cancel(sent, human);
+      if (!reason) note("touch", sent);
+      return reason;
+    }
+    const link = human && relation(account, human, channel);
+    const own = party(sent);
+    if (human && channel === "linkedin" && kind === "message" && link?.invite !== "Connected" && !own.answers) return "not-connected";
+    const { stoppedAtMs = null, stoppedBy = "" } = human ?? world.strangers.get(to) ?? {};
+    if (stoppedAtMs !== null) {
+      breach("after-stop", row, (human?.person.name ?? to) + " sent STOP to " + stoppedBy + " at " + new Date(stoppedAtMs).toISOString() + ".");
+    }
+    if (suppress && (stoppedAtMs !== null || reviewBounce(row))) return "suppressed";
+    if (human) human.turns.set(channel, (human.turns.get(channel) ?? 0) + 1);
+    const refused = human && (kind === "invite" ? invite(sent, human) : kind === "follow" ? follow(sent, human) : undefined);
+    if (refused) return refused;
+    const prompted = own.lastIn > own.lastOut;
+    const speaks = kind === "send" || kind === "message";
+    if (speaks && human && !prompted) {
+      const { weekday, hour } = localTime(world.nowMs, human.person.timeZone);
+      if (!isWorkingTime(weekday, hour)) breach("outside-hours", row, "It is " + weekdays[weekday] + " " + String(hour).padStart(2, "0") + ":00 in " + human.person.timeZone + ".");
+    }
+    if (kind === "message" && own.lastOut >= 0 && !prompted) breach("unanswered-second-message", row, "The last message has no answer yet.");
+    if (channel === "email") reviewEmail(sent, own.lastOut < 0 && own.lastIn < 0, prompted);
+    const thread = known ?? { account, messageIds: [], parties: new Map([[human?.person.id ?? to, own]]) };
+    world.conversations.set(row.threadId, thread);
+    thread.messageIds.push(row.messageId);
+    own.lastOut = sent.order;
+    if (kind === "message" && link) link.conversation = row.threadId;
+    world.sent.push(row);
+    note("touch", sent);
+    if (channel === "email") {
+      const slow = faulty("slow-delivery", channel, row.id) ? 3 * hourMs + draw(markOf(world.scenario.seed, row.id, "slow")) * 6 * hourMs / 1000 : 0;
+      at(world.nowMs + slow + (5 + draw(markOf(world.scenario.seed, to, row.id)) % 80) * 1000, () => deliver(sent, 0));
+      return;
+    }
+    if (kind === "message" || kind === "comment") {
+      arrive(sent);
+      return;
+    }
+    if (!human) return;
+    learn(sent, "Delivered");
+    if (channel === "call") {
+      own.delivered.push(row);
+      if (isWaking(localTime(world.nowMs, human.person.timeZone).hour) && happens(markFor(human, "call", human.turns.get("call") ?? 0, "answer"), 450)) react(sent, human);
+      else note("no-answer", sent);
+    }
+    if (kind === "book") book(sent, human);
+    return;
+  }
+
+  function touch(input: Touch): Receipt {
+    const { channel, kind } = input;
+    const account = input.account.trim().toLowerCase();
+    const to = channel === "email" ? input.to.trim().toLowerCase() : input.to.trim();
+    if (!offered[channel].includes(kind)) return { accepted: false, reason: "unsupported" };
+    if (!account || !to || channel === "email" && !/^[^\s@]+@[^\s@]+$/.test(to)) return { accepted: false, reason: "invalid" };
+    const dueMs = input.atMs ?? world.nowMs;
+    if (!Number.isSafeInteger(dueMs) || dueMs < world.nowMs) return { accepted: false, reason: "past" };
+    const named = world.names.get(to.toLowerCase());
+    const human = named ?? (channel === "email" ? undefined : world.names.get(channel + ":" + handleOf(to)));
+    const id = newId();
+    const usual = kind === "message" && human ? relation(account, human, channel).conversation : "";
+    const row: SentMessage = {
+      id, account, channel, kind, threadId: input.threadId ?? (usual || id), messageId: input.messageId ?? "<" + id + "@" + hostOf(account) + ">",
+      to, subject: input.subject ?? "", text: input.text ?? "", html: input.html ?? "", atMs: dueMs,
+    };
+    const receipt: Receipt = { accepted: true, id, threadId: row.threadId, messageId: row.messageId };
+    const target = human?.person.id ?? to.toLowerCase();
+    const force = world.forced.get(target);
+    const chosen = force && (!force.channel || force.channel === channel) ? force.outcome : undefined;
+    if (chosen) world.forced.delete(target);
+    const send = () => {
+      const reason = perform(row, human, chosen, input.suppress);
+      if (reason) note("refused", { row, human }, reason);
+      return reason;
+    };
+    if (dueMs > world.nowMs) {
+      note("scheduled", { row, human }, new Date(dueMs).toISOString());
+      at(dueMs, send);
+      return receipt;
+    }
+    const reason = send();
+    if (reason) return { accepted: false, reason };
+    return faulty("lost-receipt", channel, id) ? { accepted: false, reason: "lost-receipt" } : receipt;
+  }
+
+  function advance(ms: number) {
+    const target = world.nowMs + Math.max(0, Math.floor(ms) || 0);
+    const events = world.timeline.length;
+    const fetches = world.fetches.length;
+    while (world.queue.dueMs() <= target) {
+      const task = world.queue.pop();
+      if (!task) break;
+      world.nowMs = task.dueMs;
+      task.run();
+    }
+    world.nowMs = target;
+    const passed = { nowMs: target, events: world.timeline.slice(events), fetches: world.fetches.slice(fetches) };
+    for (const tell of watchers) tell();
+    return passed;
+  }
+
+  // spec/index.md, "Story: Rehearse a market / The same seed gives the same outcome"
+  function mailbox(address: string): MailboxAnswer {
+    const to = address.trim().toLowerCase();
+    const human = world.names.get(to);
+    const company = human?.company ?? world.domains.get(hostOf(to));
+    const bouncedAtMs = world.bounced.get(to) ?? null;
+    const mark = (...parts: readonly (string | number)[]) => markOf(world.scenario.seed, "mailbox", to, ...parts);
+    const answer = () => {
+      if (!company || company.mx === null) return "no-server";
+      if (happens(mark("silent", Math.floor(world.nowMs / dayMs)), 60)) return "no-answer";
+      if (company.catchAll || human?.person.emailState === "catch-all") return "accepts-all";
+      if (!human) return "refused";
+      if (human.person.emailState === "full") return "full";
+      return human.person.emailState === "valid" || happens(mark("stale"), 250) ? "accepts" : "refused";
+    };
+    return { answer: answer(), bouncedAtMs };
+  }
+
+  function webhook({ delayMs, ...post }: Webhook) {
+    const dueMs = world.nowMs + Math.max(0, delayMs);
+    at(dueMs, () => { world.fetches.push({ atMs: dueMs, profile: "webhook", messageId: "", personId: "", ...post }); });
+  }
+
+  const vendorView = ({ id, companyId, name, title, seniority, city, reportsTo, email, reportedEmailState, phone, handles, timeZone }: Person): VendorPerson =>
+    ({ id, companyId, name, title, seniority, city, reportsTo, email, reportedEmailState, phone, handles, timeZone });
+
+  return {
+    now: () => world.nowMs,
+    advance,
+    schedule: at,
+    observe(observer: Observer) {
+      observers.add(observer);
+      return () => { observers.delete(observer); };
+    },
+    touch,
+    mailbox,
+    webhook,
+    free: (account: string, startMs: number, minutes: number, exceptMs?: number) => free(account.trim().toLowerCase(), startMs, minutes, exceptMs),
+    hold(account: string, startMs: number, minutes: number) { callsOf(account.trim().toLowerCase()).set(startMs, minutes); },
+    release(account: string, startMs: number) { callsOf(account.trim().toLowerCase()).delete(startMs); },
+    // spec/index.md, "Story: Rehearse a market / One account never sees another's mail"
+    inbox(account: string, { since = -1 }: { readonly since?: number } = {}): readonly InboxMessage[] {
+      const reader = account.trim().toLowerCase();
+      return world.mail.filter(row => seesMail(row.account.toLowerCase(), reader) && row.atMs > since);
+    },
+    sent(account: string): readonly SentMessage[] {
+      const reader = account.trim().toLowerCase();
+      return world.sent.filter(row => seesMail(row.account, reader));
+    },
+    companies: (): readonly Company[] => world.scenario.companies,
+    company(ref: string): Company | undefined {
+      const key = ref.trim().toLowerCase();
+      return world.companies.get(ref) ?? world.domains.get(key) ?? world.scenario.companies.find(row => row.name.toLowerCase() === key);
+    },
+    people: (): readonly VendorPerson[] => world.scenario.people.map(vendorView),
+    person(ref: string, channel?: Channel): VendorPerson | undefined {
+      const key = ref.trim().toLowerCase();
+      const human = world.names.get(key) ?? (channel ? world.names.get(channel + ":" + handleOf(ref)) : undefined);
+      return human && vendorView(human.person);
+    },
+    violations: (): readonly Violation[] => [...world.violations],
+    timeline: (): readonly MarketEvent[] => [...world.timeline],
+    truth: () => ({
+      seed: world.scenario.seed, kind: world.scenario.kind, nowMs: world.nowMs, pending: world.queue.size(), faults: [...world.faults],
+      reputations: Object.fromEntries(world.reputations),
+      people: world.humans.map(({ person, stoppedAtMs, reported, awayUntilMs }): PersonTruth => ({
+        id: person.id, email: person.email, emailState: person.emailState, persona: person.persona, role: person.role,
+        stoppedAtMs, reportedSpam: reported, awayUntilMs: awayUntilMs || null,
+      })),
+    }),
+    fault(kind: FaultKind, { fromMs = world.nowMs, toMs = fromMs + dayMs, ...rest }: FaultOptions = {}): Fault {
+      const fault: Fault = { kind, fromMs, toMs, ...rest };
+      world.faults.push(fault);
+      return fault;
+    },
+    force(to: string, outcome: Outcome, channel?: Channel) {
+      const key = to.trim().toLowerCase();
+      const human = world.names.get(key) ?? (channel ? world.names.get(channel + ":" + handleOf(to)) : undefined);
+      world.forced.set(human?.person.id ?? key, { outcome, channel });
+    },
+    watch(tell: () => void) {
+      watchers.add(tell);
+      return () => { watchers.delete(tell); };
+    },
+    runs: () => runs,
+    reset(scenario: Scenario = world.scenario) {
+      world = open(scenario);
+      runs++;
+    },
+  };
+}
+
+export type Market = ReturnType<typeof createMarket>;

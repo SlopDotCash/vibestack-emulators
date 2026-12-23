@@ -15,6 +15,7 @@ import {
   type RunningEmulator,
   type SseEnvelope,
 } from "vibestack/emulate";
+import { jsonText, repeatText } from "../text.host.ts";
 
 export type ToolCall = { readonly id: string; readonly type: "function"; readonly function: { readonly name: string; readonly arguments: string } }
 
@@ -66,7 +67,7 @@ function scriptedReply(item: unknown, index: number): ScriptedReply | undefined 
     const args = fn?.arguments;
     if (!name) return [];
     return [{ id: asString(call?.id) ?? callId(`script:${String(index)}:${String(position)}`), type: "function",
-      function: { name, arguments: typeof args === "string" ? args : JSON.stringify(args ?? {}) } }];
+      function: { name, arguments: typeof args === "string" ? args : jsonText(args ?? {}) } }];
   });
   const finish = asString(rec.finish_reason);
   const reply: ScriptedReply = {
@@ -179,7 +180,7 @@ function patternSample(source: string): string | undefined {
     }
     const quantifier = /^(?:\{(\d+)(?:,\d*)?\}|[+*?])\??/.exec(source.slice(i));
     i += quantifier?.[0].length ?? 0;
-    out += atom.repeat(!quantifier ? 1 : quantifier[1] !== undefined ? Number(quantifier[1]) : quantifier[0].startsWith("+") ? 1 : 0);
+    out += repeatText(atom, !quantifier ? 1 : quantifier[1] !== undefined ? Number(quantifier[1]) : quantifier[0].startsWith("+") ? 1 : 0);
   }
   return out;
 }
@@ -327,11 +328,11 @@ export function formatContent(reply: string, format: Record<string, unknown> | u
   const parsed = parseJson(reply.trim());
   if (type === "json_schema") {
     const schema = asRecord(format?.json_schema)?.schema;
-    return typeof parsed === "object" && parsed !== null ? reply.trim() : JSON.stringify(sampleSchema(schema, reply));
+    return typeof parsed === "object" && parsed !== null ? reply.trim() : jsonText(sampleSchema(schema, reply));
   }
   if (asRecord(parsed)) return reply.trim();
   const example = messages.map((m) => jsonExample(messageText(m.content))).find(Boolean);
-  return JSON.stringify(example ? mirror(example, reply) : { text: reply });
+  return jsonText(example ? mirror(example, reply) : { text: reply });
 }
 
 const GENERIC_WORDS = new Set(["get", "set", "fetch", "list", "find", "search", "lookup", "create", "make", "run", "call", "the", "for", "and", "with", "from"]);
@@ -445,7 +446,7 @@ export function planReply(request: ReplyRequest, options: Pick<ChatCompletionOpt
   const heuristic = (request.single ? chosen.slice(0, 1) : chosen).map((tool, index): ToolCall => ({
     id: callId(`${request.id}:${String(index)}`),
     type: "function",
-    function: { name: tool.name, arguments: JSON.stringify(sampleSchema(tool.parameters, prompt)) },
+    function: { name: tool.name, arguments: jsonText(sampleSchema(tool.parameters, prompt)) },
   }));
   const scripted = options.scriptedReplies[0]?.toolCalls || heuristic.length === 0 ? options.scriptedReplies.shift() : undefined;
   const planned = scripted ? scripted.toolCalls ?? [] : heuristic;
@@ -669,10 +670,10 @@ export interface RideDispatchEmulatorOptions extends EmulatorOptions {
 }
 
 function stableSerialize(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (value === null || typeof value !== "object") return jsonText(value);
   if (Array.isArray(value)) return `[${value.map((item) => stableSerialize(item)).join(",")}]`;
   const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableSerialize(v)}`).join(",")}}`;
+  return `{${entries.map(([k, v]) => `${jsonText(k)}:${stableSerialize(v)}`).join(",")}}`;
 }
 
 export function idempotencyFingerprint(scope: string, payload: unknown): string {

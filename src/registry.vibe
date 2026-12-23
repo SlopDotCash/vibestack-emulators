@@ -47,6 +47,9 @@ const method = (line: string) => {
 const clock = ['POST /__control/clock {"freeze":true}','POST /__control/clock {"advance_ms":1000}','POST /__control/clock {"freeze":false}']
 const fixtures: Record<string,string[]> = {
   thenetwork:["--json", "GET /_mock/catalog"],
+  // spec/index.md, "Story: Rehearse a market"
+  world:['POST /__control/reset {"seed":8}','POST /__control/clock {"advance_ms":3600000}','POST /__control/faults {"kind":"throttle"}',
+    'POST /__control/outcomes {"to":"avery@orbit.example","outcome":"stop"}',"GET /__control/violations","GET /__control/timeline"],
   jev:["POST /v1/systemone","jev-key","acct-1","cf-tok","Check screen → urgent","Set a 5 minute timer → route"],
   "google-places":["POST /v1/places:searchText","textQuery: plumber","GET /v1/places/{id}","X-Goog-Api-Key: demo-only","X-Goog-FieldMask: places.id","X-Goog-FieldMask: id,displayName,rating"],
   "assistant-biller":["GET /v1/world/page","POST /v1/world/page","POST /v1/world/bill","POST /v1/world/perform"],

@@ -5,20 +5,16 @@ import { decode, fingerprint, parseJson, readBody, requireThat } from "./shared.
 import { closeServer, decodeBase64, encodeBase64, httpServer, jsonText } from "./shared.host.ts";
 import { connection, listening, pairConnections } from "./mail-emulator.host.ts";
 import { mailbox, messageId } from "./mail-address.vibe";
+import { inboundPayload, outboundPayload, parseMime, draftPayload, markupIn, numbered, payloadText, plainIn, valueOf, type Payload } from "./mail-message.vibe";
+import { searchMail } from "./mail-search.vibe";
+import { createMarket, type Market, type Refusal } from "../../world/market.vibe";
+import { defaultScenario } from "../../world/scenario.vibe";
+import { controlMarket } from "../../world/service.vibe";
 
-type Message = {
-  id: string;
-  threadId: string;
-  labelIds: string[];
-  payload: {
-    headers: { name: string; value: string }[];
-    mimeType: string;
-    body?: { data?: string };
-    parts?: unknown[];
-  };
-};
+type Message = { id: string; threadId: string; labelIds: string[]; internalDate?: string; payload: Payload };
 export type MailEmulator = {
   origin: string;
+  market: Market;
   close: () => Promise<void>;
   calls: string[];
   drafts: { id: string; message: { id: string; threadId: string; raw: string } }[];
@@ -31,7 +27,7 @@ export type MailEmulator = {
 };
 
 const base = "/gmail/v1/users/me/";
-const messageLimit = 100;
+const messageLimit = 5000;
 export const demoSender = "studio@field-notes.example";
 
 export function emulatorConnection(transport: object): (() => Duplex) | undefined {
@@ -44,6 +40,14 @@ const draft = S.Struct({
 
 type Reply = { code: number; data: object } | { location: string } | "lost";
 const reply = (data: object, code = 200): Reply => ({ code, data });
+const statuses: Readonly<Record<number, string>> = { 400: "INVALID_ARGUMENT", 404: "NOT_FOUND" };
+const refuse = (message: string, code = 400) => reply({ error: { code, message, status: statuses[code] } }, code);
+const refusals: Partial<Record<Refusal, number>> = { throttle: 429, "provider-down": 503, "session-expired": 401 };
+type Change = { id: number; kind: "messagesAdded" | "messagesDeleted"; message: Pick<Message, "id" | "threadId" | "labelIds"> };
+type Box = {
+  readonly sender: string; readonly drafts: MailEmulator["drafts"]; readonly messages: Message[]; readonly seen: Set<string>;
+  readonly known: Map<string, { row: Change["message"]; historyId: number }>; readonly history: Change[]; revision: number; floor: number; run: number;
+};
 error InvalidMail
 
 function json(res: ServerResponse, data: object, code = 200) {
@@ -85,88 +89,198 @@ effect function readDraft(req: IncomingMessage) {
   return message;
 }
 
-effect function createDraft(state: MailEmulator, clock: MailClock, req: IncomingMessage) {
+effect function createDraft(state: MailEmulator, box: Box, numbers: Numbers, req: IncomingMessage) {
   const { raw, threadId } = try readDraft(req);
-  if (state.drafts.length >= 100) return reply({}, 429);
+  if (box.drafts.length >= 100) return reply({}, 429);
   const { fault } = state;
   delete state.fault;
   if (fault === "refused") return reply({}, 400);
   if (fault === "auth") return reply({}, 403);
   if (fault === "redirect") return { location: state.origin + "/redirect" };
-  const sequence = clock.nextDraft++;
+  const sequence = numbers.nextDraft++;
   const id = "r-" + sequence;
   const messageId = sequence.toString(16).padStart(16, "0");
   const message = { id: messageId, threadId: threadId ?? messageId };
-  state.drafts.push({ id, message: { ...message, raw } });
+  box.drafts.push({ id, message: { ...message, raw } });
   if (fault === "lost") return "lost";
   return reply(fault === "malformed" ? {} : { id, message: { ...message, labelIds: ["DRAFT"] } });
 }
 
-function mimeHeaders(head: string) {
-  return head.replaceAll(/\r\n[ \t]+/gu, " ").split("\r\n").map(line => {
-    const separator = line.indexOf(": ");
-    return { name: line.slice(0, separator), value: line.slice(separator + 2) };
-  });
-}
+const subjectOf = (subject: string) => subject.replace(/^(?:re:\s*)+/i, "").trim().toLowerCase();
 
-effect function submitMessage(state: MailEmulator, sender: string, req: IncomingMessage) {
-  const { raw } = try decode(S.Struct({ raw: S.NonEmptyString }), try readMime(req));
-  const bytes = decodeBase64(raw, "base64url");
-  const text = try Effect.try(() => new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-  const [head, body, extra] = text.split("\r\n\r\n");
-  const headers = mimeHeaders(head);
-  const values = new Map(headers.map(item => [item.name.toLowerCase(), item.value] as const));
-  const content = body?.replaceAll("\r\n", "");
-  const recipient = values.get("to");
-  const list = values.get("list-unsubscribe");
-  const submit = values.get("list-unsubscribe-post");
-  const listSize = list === undefined && submit === undefined ? 0 : 2;
-  if (listSize && (!list || list.length > 998 || !/^<https:\/\/[a-z0-9.-]+(?::\d+)?\/[^<>\s#]+>$/iu.test(list) ||
-    submit !== "List-Unsubscribe=One-Click")) return reply({}, 400);
-  if (encodeBase64(bytes, "base64url") !== raw || !content || extra !== undefined || headers.length !== 8 + listSize || values.size !== headers.length ||
-    !values.get("date") || !values.get("subject") || values.get("from") !== sender || !recipient || !mailbox(recipient) ||
-    !S.is(messageId)(values.get("message-id")) || values.get("mime-version") !== "1.0" ||
-    values.get("content-type") !== "text/plain; charset=UTF-8" || values.get("content-transfer-encoding") !== "base64" ||
-    encodeBase64(decodeBase64(content, "base64"), "base64") !== content) return reply({}, 400);
-  if (state.messages.length >= messageLimit) return reply({}, 429);
+effect function submitMessage(state: MailEmulator, box: Box, req: IncomingMessage) {
+  const { raw, threadId } = try decode(S.Struct({ raw: S.NonEmptyString, threadId: S.optionalKey(S.NonEmptyString) }), try readMime(req));
+  const mime = parseMime(raw);
+  const { sender } = box;
+  if (!mime || valueOf(mime.headers, "from") !== sender) return reply({}, 400);
+  const { headers, text, html } = mime;
+  const to = valueOf(headers, "to"), subject = valueOf(headers, "subject"), parentId = valueOf(headers, "in-reply-to");
+  if (box.messages.length >= messageLimit) return reply({}, 429);
+  if (threadId && !box.messages.some(row => row.threadId === threadId) && !box.drafts.some(row => row.message.threadId === threadId)) {
+    return refuse("Requested entity was not found.", 404);
+  }
+  const parent = parentId ? box.messages.find(row => valueOf(row.payload.headers, "message-id") === parentId) : undefined;
+  const follows = parent && (!threadId || parent.threadId === threadId) && subjectOf(valueOf(parent.payload.headers, "subject")) === subjectOf(subject);
   const { fault } = state;
   delete state.fault;
   if (fault === "refused") return reply({}, 400);
   if (fault === "auth") return reply({}, 403);
   if (fault === "redirect") return { location: state.origin + "/redirect" };
-  const id = fingerprint(raw).slice(0, 16);
-  const response = { id, threadId: id, labelIds: ["SENT"] };
   const mid = headers.find(item => item.name.toLowerCase() === "message-id");
-  if (mid && fault === "rewrite") mid.value = "<provider-" + id + "@" + sender.split("@")[1] + ">";
-  const data = encodeBase64(fault === "changed" ? "changed" : decodeBase64(content, "base64"), "base64url");
-  const sent = fault === "stripped" ? headers.filter(item => !item.name.toLowerCase().startsWith("list-")) : headers;
-  const message = { ...response, payload: { mimeType: "text/plain", headers: sent, body: { data } } };
-  state.messages.push(message);
-  if (fault === "duplicate") state.messages.push({ ...message, id: id + "x" });
+  if (mid && fault === "rewrite") mid.value = "<provider-" + fingerprint(raw).slice(0, 16) + "@" + sender.split("@")[1] + ">";
+  const { market } = state;
+  const receipt = market.touch({
+    channel: "email", kind: "send", account: sender, to, subject, text, html, messageId: mid?.value, ...(follows ? { threadId: parent.threadId } : {}),
+  });
+  if (!receipt.accepted) return receipt.reason === "lost-receipt" ? "lost" : reply({}, refusals[receipt.reason] ?? 400);
+  const response = { id: receipt.id, threadId: receipt.threadId, labelIds: ["SENT"] };
+  const payload = mime.payload;
+  if (fault === "changed") payload.body = { data: encodeBase64("changed", "base64url") };
+  if (fault === "stripped") payload.headers = headers.filter(item => !item.name.toLowerCase().startsWith("list-"));
+  const message = { ...response, internalDate: String(market.now()), payload };
+  box.seen.add(receipt.id);
+  box.messages.push(message);
+  if (fault === "duplicate") box.messages.push({ ...message, id: receipt.id + "x" });
   if (fault === "lost") return "lost";
   return reply(fault === "malformed" ? {} : response);
 }
 
-type MailClock = { revision: number; previous: string; nextDraft: number };
+type Numbers = { nextDraft: number };
+const campaignMail = new Set(defaultScenario.history.map(row => row.id));
 
-function readProfile(state: MailEmulator, sender: string, clock: MailClock, query: URLSearchParams) {
-  const messages = [...state.messages, ...state.drafts.map(draft => ({
-    id: draft.message.id, threadId: draft.message.threadId, labelIds: ["DRAFT"],
-  }))];
-  const current = fingerprint(messages.map(row => [row.id, row.threadId, row.labelIds]));
-  if (clock.previous !== current) {
-    clock.previous = current;
-    clock.revision++;
+// spec/index.md, "Story: Rehearse a market / One account never sees another's mail"
+function refresh(box: Box, market: Market) {
+  if (box.run !== market.runs()) {
+    box.run = market.runs();
+    for (const rows of [box.messages, box.drafts, box.history]) rows.length = 0;
+    box.seen.clear();
+    box.known.clear();
+    box.floor = ++box.revision;
   }
+  const outbox = market.sent(box.sender).filter(row => row.channel === "email");
+  const arrived: Message[] = [
+    ...outbox.filter(row => !box.seen.has(row.id)).map(row => ({
+      id: row.id, threadId: row.threadId, labelIds: ["SENT"], internalDate: String(row.atMs), payload: outboundPayload(row),
+    })),
+    ...market.inbox(box.sender).filter(row => row.channel === "email" && !box.seen.has(row.id) && !campaignMail.has(row.id)).map(row => ({
+      id: row.id, threadId: row.threadId, labelIds: ["UNREAD", "INBOX"], internalDate: String(row.atMs),
+      payload: inboundPayload(row, outbox.find(sent => sent.messageId === row.inReplyTo)?.to ?? ""),
+    })),
+  ];
+  for (const row of arrived.toSorted((a, b) => Number(a.internalDate) - Number(b.internalDate))) {
+    box.seen.add(row.id);
+    box.messages.push(row);
+  }
+  const rows = [...box.messages, ...box.drafts.map(({ message }) => ({ id: message.id, threadId: message.threadId, labelIds: ["DRAFT"] }))];
+  const current = new Set(rows.map(row => row.id));
+  for (const [id, { row }] of box.known) {
+    if (current.has(id)) continue;
+    box.known.delete(id);
+    box.history.push({ id: ++box.revision, kind: "messagesDeleted", message: row });
+  }
+  for (const { id, threadId, labelIds } of rows) {
+    if (box.known.has(id)) continue;
+    const message = { id, threadId, labelIds };
+    box.known.set(id, { row: message, historyId: ++box.revision });
+    box.history.push({ id: box.revision, kind: "messagesAdded", message });
+  }
+}
+
+function readProfile({ sender, known, revision }: Box, query: URLSearchParams) {
   const profile = {
-    emailAddress: sender, historyId: String(clock.revision),
-    messagesTotal: new Set(messages.map(row => row.id)).size,
-    threadsTotal: new Set(messages.map(row => row.threadId)).size,
+    emailAddress: sender, historyId: String(revision), messagesTotal: known.size,
+    threadsTotal: new Set([...known.values()].map(({ row }) => row.threadId)).size,
   };
   if (!query.size) return reply(profile);
   const fields = query.get("fields")?.split(",");
   if (!fields || query.size !== 1 || !fields.every(key => Object.hasOwn(profile, key))) return reply({}, 400);
   return reply(Object.fromEntries(Object.entries(profile).filter(([key]) => fields.includes(key))));
+}
+
+function listing(box: Box): Message[] {
+  const drafts = box.drafts.map(({ message: { id, threadId, raw } }): Message =>
+    ({ id, threadId, labelIds: ["DRAFT"], payload: draftPayload(raw) }));
+  return [...box.messages, ...drafts].map((row, order) => ({ row, order }))
+    .toSorted((a, b) => Number(b.row.internalDate ?? 0) - Number(a.row.internalDate ?? 0) || b.order - a.order).map(({ row }) => row);
+}
+
+const snippetOf = (row: Message) => payloadText(row.payload).replaceAll(/\s+/g, " ").trim().slice(0, 100);
+
+function view(box: Box, row: Message, format: string, only: readonly string[] = []) {
+  const { id, threadId, labelIds, payload, internalDate = "0" } = row;
+  const base = { id, threadId, labelIds, snippet: snippetOf(row), historyId: String(box.known.get(id)?.historyId ?? box.revision), internalDate, sizeEstimate: jsonText(payload).length };
+  if (format === "minimal") return base;
+  const names = only.map(name => name.toLowerCase());
+  return { ...base, payload: format === "full" ? numbered(payload) :
+    { headers: payload.headers.filter(field => !names.length || names.includes(field.name.toLowerCase())) } };
+}
+
+const pageFields = {
+  maxResults: S.optionalKey(S.String.check(S.isPattern(/^(?:[1-9]\d?|[1-4]\d\d|500)$/))), pageToken: S.optionalKey(S.String.check(S.isPattern(/^\d{1,6}$/))),
+};
+const listQuery = S.Struct({ ...pageFields, q: S.optionalKey(S.String.check(S.isMaxLength(1000))), includeSpamTrash: S.optionalKey(S.Literals(["true", "false"])) });
+const historyQuery = S.Struct({ ...pageFields, startHistoryId: S.String.check(S.isPattern(/^\d{1,15}$/)), labelId: S.optionalKey(S.NonEmptyString) });
+
+function pick(rows: readonly object[], { maxResults = "100", pageToken = "0" }: { readonly maxResults?: string; readonly pageToken?: string }) {
+  const from = Number(pageToken), to = from + Number(maxResults);
+  return { items: rows.slice(from, to), more: rows.length > to ? { nextPageToken: String(to) } : {} };
+}
+
+effect function listMail(box: Box, market: Market, kind: "messages" | "threads", query: URLSearchParams) {
+  const labels = query.getAll("labelIds");
+  const asked = try decode(listQuery, Object.fromEntries([...query].filter(([name]) => name !== "labelIds")));
+  const matches = searchMail(asked.q ?? "", market.now());
+  if (!matches) return refuse("This search operator is not rehearsed here: " + asked.q);
+  const found = listing(box).filter(row => labels.every(label => row.labelIds.includes(label)) && matches({
+    labelIds: row.labelIds, atMs: Number(row.internalDate ?? 0), text: payloadText(row.payload), header: name => valueOf(row.payload.headers, name),
+  }));
+  const threads = [...new Map(found.toReversed().map(row => [row.threadId, row] as const)).values()].toReversed();
+  const { items, more } = pick(kind === "messages" ? found.map(({ id, threadId }) => ({ id, threadId })) : found.filter(row => threads.includes(row)).map(row =>
+    ({ id: row.threadId, snippet: snippetOf(row), historyId: String(box.known.get(row.id)?.historyId ?? box.revision) })), asked);
+  return reply({ ...(items.length ? { [kind]: items } : {}), ...more, resultSizeEstimate: kind === "messages" ? found.length : threads.length });
+}
+
+effect function listHistory(box: Box, query: URLSearchParams) {
+  const types = query.getAll("historyTypes");
+  const asked = try decode(historyQuery, Object.fromEntries([...query].filter(([name]) => name !== "historyTypes")));
+  if (!types.every(type => ["messageAdded", "messageDeleted", "labelAdded", "labelRemoved"].includes(type))) return refuse("Invalid historyTypes");
+  const start = Number(asked.startHistoryId);
+  if (start < box.floor) return refuse("Requested entity was not found.", 404);
+  const rows = box.history.filter(row => row.id > start && (!types.length || types.includes(row.kind === "messagesAdded" ? "messageAdded" : "messageDeleted")) &&
+    (!asked.labelId || row.message.labelIds.includes(asked.labelId)));
+  const { items, more } = pick(rows.map(({ id, kind, message }) =>
+    ({ id: String(id), messages: [{ id: message.id, threadId: message.threadId }], [kind]: [{ message }] })), asked);
+  return reply({ ...(items.length ? { history: items } : {}), ...more, historyId: String(box.revision) });
+}
+
+effect function sendDraft(state: MailEmulator, boxOf: (account?: string) => Box | undefined, req: IncomingMessage) {
+  const { id, account } = try decode(S.Struct({ id: S.NonEmptyString, account: S.optionalKey(S.NonEmptyString) }), try readMime(req));
+  const box = boxOf(account);
+  const index = box?.drafts.findIndex(row => row.id === id) ?? -1;
+  if (!box || index < 0) return refuse("Unknown draft", 404);
+  const { raw, threadId } = box.drafts[index].message;
+  const payload = draftPayload(raw);
+  const { headers, parts } = payload;
+  if (parts && !parts.length) return refuse("The draft's parts cannot be read");
+  const to = valueOf(headers, "to");
+  if (!mailbox(to)) return refuse("Address the draft to one mailbox");
+  const given = valueOf(headers, "message-id");
+  const receipt = state.market.touch({
+    channel: "email", kind: "send", account: box.sender, to, threadId, subject: valueOf(headers, "subject"), text: plainIn(payload), html: markupIn(payload),
+    ...(S.is(messageId)(given) ? { messageId: given } : {}),
+  });
+  if (!receipt.accepted && receipt.reason !== "lost-receipt") return refuse("The market refused the email: " + receipt.reason, refusals[receipt.reason] ?? 400);
+  box.drafts.splice(index, 1);
+  return receipt.accepted ? reply({ id: receipt.id, threadId, labelIds: ["SENT"] }) : "lost";
+}
+
+effect function control(state: MailEmulator, boxOf: (account?: string) => Box | undefined, req: IncomingMessage, url: URL) {
+  const { pathname, searchParams } = url;
+  const { method = "GET" } = req;
+  if (method === "POST" && pathname === "/__control/drafts/send") return try sendDraft(state, boxOf, req);
+  const body = method === "POST" ? try readMime(req) : undefined;
+  const data = try controlMarket(state.market, { method, pathname, query: Object.fromEntries(searchParams), body });
+  return data ? reply(data) : reply({ error: "Unknown control route" }, 404);
 }
 
 function unauthenticated(path: string) {
@@ -181,7 +295,7 @@ function unauthenticated(path: string) {
   } }, 401);
 }
 
-effect function handle(state: MailEmulator, sender: string, clock: MailClock, req: IncomingMessage) {
+effect function handle(state: MailEmulator, boxOf: (account?: string) => Box | undefined, numbers: Numbers, req: IncomingMessage) {
   if (req.headersDistinct.host?.length !== 1 || "http://" + req.headers.host !== state.origin ||
     "origin" in req.headers || req.headers.cookie || req.headers["transfer-encoding"] || !req.url?.startsWith("/")) {
     return reply({}, 400);
@@ -191,49 +305,68 @@ effect function handle(state: MailEmulator, sender: string, clock: MailClock, re
   if (url.origin !== state.origin || req.url !== url.pathname + url.search) return reply({}, 400);
   if (req.method === "GET" && req.url === "/health") return reply({ service: "mail" });
   const { pathname, searchParams } = url;
+  if (pathname.startsWith("/__control/")) return try control(state, boxOf, req, url);
   const send = req.method === "POST" && req.url === base + "messages/send";
-  if (send && req.headers.authorization === "Bearer rehearsal-gmail") return reply({}, 404);
   if (req.method === "GET" && req.headers.authorization === undefined) return unauthenticated(pathname);
-  const authorization = send ? "Bearer rehearsal-gmail-send" : "Bearer rehearsal-gmail";
-  if (req.headersDistinct.authorization?.length !== 1 || req.headers.authorization !== authorization) return reply({}, 401);
+  const [token, submits, account] = /^Bearer rehearsal-gmail(-send)?(?:\/(\S+))?$/.exec(req.headers.authorization ?? "") ?? [];
+  const box = token && req.headersDistinct.authorization?.length === 1 ? boxOf(account) : undefined;
+  if (!box || (submits && !send)) return reply({}, 401);
+  if (send && !submits) return reply({}, 404);
   if (state.calls.length >= 1024) state.calls.shift();
   state.calls.push(req.method + " " + pathname);
-  if (req.method === "POST" && req.url === base + "drafts") return try createDraft(state, clock, req);
-  if (send) return try submitMessage(state, sender, req);
+  if (req.method === "POST" && req.url === base + "drafts") return try createDraft(state, box, numbers, req);
+  if (send) return try submitMessage(state, box, req);
   if (req.method !== "GET") return reply({}, 404);
   if (pathname === base + "profile") {
-    if (!state.profileFault) return readProfile(state, sender, clock, searchParams);
+    if (!state.profileFault) return readProfile(box, searchParams);
     const quota = state.profileFault === "quota";
     delete state.profileFault;
     const reason = quota ? "userRateLimitExceeded" : "domainPolicy";
     const message = quota ? "User rate limit exceeded" : "Disabled by the domain administrator";
     return reply({ error: { code: 403, message, errors: [{ domain: quota ? "usageLimits" : "global", reason, message }] } }, 403);
   }
-  const id = pathname.split("/").at(-1);
-  const format = searchParams.get("format");
-  if (id && pathname === base + "threads/" + id && format === "metadata") {
-    const messages = state.messages.filter(item => item.threadId === id)
-      .map(({ id, threadId, labelIds, payload }) => ({ id, threadId, labelIds, payload: { headers: payload.headers } }));
-    if (messages.length) return reply({ id, messages });
+  if (pathname === base + "history") return try listHistory(box, searchParams);
+  if (pathname === base + "messages") return try listMail(box, state.market, "messages", searchParams);
+  if (pathname === base + "threads") return try listMail(box, state.market, "threads", searchParams);
+  const [kind, id, extra] = pathname.slice(base.length).split("/");
+  const format = searchParams.get("format") ?? "full";
+  if (!id || extra !== undefined || !["full", "metadata", "minimal"].includes(format)) return reply({}, 404);
+  const only = searchParams.getAll("metadataHeaders");
+  if (kind === "threads") {
+    const messages = [...box.messages, ...listing(box).filter(row => row.labelIds.includes("DRAFT"))].filter(row => row.threadId === id);
+    if (messages.length) return reply({ id, historyId: String(box.revision), messages: messages.map(row => view(box, row, format, only)) });
   }
-  if (id && pathname === base + "messages/" + id && (format === "full" || format === "metadata")) {
-    const message = state.messages.find(item => item.id === id);
+  if (kind === "messages") {
+    const message = listing(box).find(row => row.id === id);
     if (message?.labelIds.includes("SENT") && format === "full" && state.readbackFault) {
       const code = state.readbackFault;
       delete state.readbackFault;
       return reply({}, code);
     }
-    if (message) return reply(format === "full" ? message : { id, threadId: message.threadId, labelIds: message.labelIds,
-      payload: { headers: message.payload.headers } });
+    if (message) return reply(view(box, message, format, only));
   }
   return reply({}, 404);
 }
 
-export async function startMailEmulator(sender = demoSender, port = 0): Promise<MailEmulator> {
+export async function startMailEmulator(sender = demoSender, port = 0, market: Market = createMarket(defaultScenario)): Promise<MailEmulator> {
   if (port !== 0 && (!Number.isSafeInteger(port) || port < 1024 || port > 65535)) throw new Error("Invalid mail emulator port");
-  const clock = { revision: 0, previous: "", nextDraft: 100001 };
+  const numbers: Numbers = { nextDraft: 100001 };
+  const boxes = new Map<string, Box>();
+  function openBox(sender: string) {
+    const box: Box = { sender, drafts: [], messages: [], seen: new Set(), known: new Map(), history: [], revision: 1, floor: 1, run: market.runs() };
+    boxes.set(sender.toLowerCase(), box);
+    return box;
+  }
+  const primary = openBox(sender);
+  function boxOf(account = sender) {
+    const name = account.toLowerCase();
+    if (!boxes.has(name) && (!mailbox(name) || !/\.(?:example|test|invalid)$/.test(name) || boxes.size >= 100)) return;
+    const box = boxes.get(name) ?? openBox(name);
+    refresh(box, market);
+    return box;
+  }
   const server = httpServer({ requestTimeout: 10000, headersTimeout: 5000 }, (req, res) => {
-    void runPromise(handle(state, sender, clock, req)).then(answer => respond(res, answer)).catch(() => json(res, {}, 400));
+    void runPromise(handle(state, boxOf, numbers, req)).then(answer => respond(res, answer)).catch(() => json(res, {}, 400));
   });
   const close = () => closeServer(server);
   function checkId(id: string) {
@@ -252,10 +385,9 @@ export async function startMailEmulator(sender = demoSender, port = 0): Promise<
     const index = state.drafts.findIndex(row => row.id === draftId);
     requireThat(index >= 0, "Unknown fixture draft");
     const { raw, threadId } = state.drafts[index].message;
-    const head = new TextDecoder().decode(decodeBase64(raw, "base64url")).split("\r\n\r\n", 1)[0];
-    const { to, subject, mid } = sentFields(mimeHeaders(head));
+    const { to, subject, mid } = sentFields(draftPayload(raw).headers);
     state.drafts.splice(index, 1);
-    state.messages.push({ id, threadId, labelIds: ["SENT"], payload: { mimeType: "text/plain", headers: [
+    state.messages.push({ id, threadId, labelIds: ["SENT"], internalDate: String(market.now()), payload: { mimeType: "text/plain", headers: [
       { name: "From", value: sender }, { name: "To", value: to },
       { name: "Subject", value: subject }, { name: "Message-ID", value: mid },
     ] } });
@@ -265,14 +397,14 @@ export async function startMailEmulator(sender = demoSender, port = 0): Promise<
     const sent = state.messages.find(row => row.id === sentId && row.labelIds.includes("SENT"));
     requireThat(sent && typeof text === "string" && text.length > 0 && text.length <= 65536, "Invalid fixture reply");
     const { to, subject, mid } = sentFields(sent.payload.headers);
-    state.messages.push({ id, threadId: sent.threadId, labelIds: ["INBOX"], payload: {
+    state.messages.push({ id, threadId: sent.threadId, labelIds: ["INBOX"], internalDate: String(market.now()), payload: {
       mimeType: "text/plain", body: { data: encodeBase64(text, "base64url") }, headers: [
         { name: "From", value: to }, { name: "To", value: sender }, { name: "Subject", value: "Re: " + subject },
         { name: "In-Reply-To", value: mid }, { name: "Message-ID", value: "<" + id + "@" + to.split("@")[1] + ">" },
       ],
     } });
   }
-  const state: MailEmulator = { origin: "", close, calls: [], drafts: [], messages: [], seedSentDraft, seedReply };
+  const state: MailEmulator = { origin: "", market, close, calls: [], drafts: primary.drafts, messages: primary.messages, seedSentDraft, seedReply };
   try {
     await listening(server, port);
   } catch (error) {

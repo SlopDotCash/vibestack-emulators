@@ -31,7 +31,6 @@ import { assertLoopbackHost, serveHttp, type HttpServer } from "./runtime/http.t
 import { ChaosEngine, type ChaosRule } from "./chaos.ts";
 import { jsonResponse, numField, parseJsonBody, strField, type ServiceContext, type ServiceResult } from "./http-helpers.ts";
 import {
-  getLayer2State,
   seedLayer2State,
   summarizeLayer2State,
   type SeedCity,
@@ -68,7 +67,6 @@ import {
   resetCitizensRegistry,
   resolveCitizen,
   summarizeCitizensState,
-  tickCitizens,
   triggerCitizenEvent,
   type CitizenArchetype,
   type CitizenEmailStatus,
@@ -114,13 +112,15 @@ import {
 import { handleS3Request } from "./services/s3.ts";
 import { handleTilesRequest } from "./services/tiles.ts";
 import { handleWebhooksSinkRequest, summarizeWebhooksSinkState } from "./services/webhooks-sink.ts";
+import { configureLinkedInLimits } from "./services/linkedin-invitations.ts";
+import { advanceSimulation, tickCitizens } from "./services/world-clock.ts";
 import { handleWorkCommsRequest, summarizeWorkCommsState } from "./services/work-comms.ts";
 import { advanceSocialEngagement, handleSocialRequest, triggerSocialInbound } from "./services/social.ts";
 import {
   handleStripeRequest,
   summarizeStripeState,
 } from "./services/stripe.ts";
-import { classifyTwilioKeyword, handleTwilioRequest, triggerTwilioDtmf, triggerTwilioInboundSms } from "./services/twilio.ts";
+import { handleTwilioRequest, triggerTwilioDtmf, triggerTwilioInboundSms } from "./services/twilio.ts";
 import { handleWdaRequest } from "./services/wda.ts";
 import {
   getVenuesTwinState,
@@ -149,9 +149,8 @@ import {
   signTremendousPayload,
   signTwilioSignature,
   WebhookDispatcher,
-  type DispatchedWebhookResult,
 } from "./webhooks.ts";
-import type { ExternalDisposition, LivingWorldEngineOptions } from "./world/index.ts";
+import type { DispositionWeights, ExternalDisposition, LivingWorldEngineOptions } from "./world/index.ts";
 
 export * from "./state.ts";
 export * from "./chaos.ts";
@@ -1291,7 +1290,7 @@ export function createMockHandler(opts: MockServicesOptions = {}): MockHandlerRu
     if (path.startsWith("/__control/citizens")) {
       const targetNs = sanitizeNamespace(query.namespace) ?? namespace;
       const ctx = makeCtx(targetNs);
-      const citizensRes = await handleCitizensControlRequest(ctx, req, url, body);
+      const citizensRes = await handleCitizensControlRequest(ctx, req, url, body, (opts) => tickCitizens(ctx, opts));
       if (citizensRes) return citizensRes;
     }
 
@@ -1308,7 +1307,7 @@ export function createMockHandler(opts: MockServicesOptions = {}): MockHandlerRu
     const ctx = makeCtx(sessionId);
 
     if (path.startsWith("/_mock/citizens")) {
-      const citizensRes = await handleCitizensControlRequest(ctx, req, url);
+      const citizensRes = await handleCitizensControlRequest(ctx, req, url, undefined, (opts) => tickCitizens(ctx, opts));
       if (citizensRes) return citizensRes;
     }
     if (path.startsWith("/_mock/venues/")) {
@@ -1486,14 +1485,15 @@ export function createMockHandler(opts: MockServicesOptions = {}): MockHandlerRu
       }
       if (req.method === "POST") {
         const body = await parseJsonBody(req);
-        if (typeof body.nowMs === "number" && Number.isFinite(body.nowMs)) {
-          registry.clock.set(body.nowMs);
-        } else if (typeof body.advanceMs === "number" && Number.isFinite(body.advanceMs)) {
-          registry.clock.advance(body.advanceMs);
-        } else {
-          return jsonResponse({ ok: false, error: "nowMs or advanceMs required" }, 400);
-        }
-        return jsonResponse({ ok: true, nowMs: registry.clock.now(), iso: registry.clock.iso() });
+        const target =
+          typeof body.nowMs === "number" && Number.isFinite(body.nowMs)
+            ? { nowMs: body.nowMs }
+            : typeof body.advanceMs === "number" && Number.isFinite(body.advanceMs)
+              ? { advanceMs: body.advanceMs }
+              : undefined;
+        if (!target) return jsonResponse({ ok: false, error: "nowMs or advanceMs required" }, 400);
+        const drained = await advanceSimulation(ctx, target);
+        return jsonResponse({ ok: true, ...drained, iso: registry.clock.iso() });
       }
     }
 
@@ -1521,6 +1521,11 @@ export function createMockHandler(opts: MockServicesOptions = {}): MockHandlerRu
         seed: state.seed,
         nowMs: registry.clock.now(),
       });
+    }
+
+    if (path === "/_mock/linkedin/config" && (req.method === "GET" || req.method === "POST")) {
+      const body = req.method === "POST" ? await parseJsonBody(req) : {};
+      return jsonResponse({ ok: true, linkedin: configureLinkedInLimits(ctx, body) });
     }
 
     if (path === "/_mock/gmail/config" && req.method === "POST") {
@@ -1669,6 +1674,13 @@ export function createMockHandler(opts: MockServicesOptions = {}): MockHandlerRu
         ...(typeof body.timeScale === "number" && Number.isFinite(body.timeScale) ? { timeScale: body.timeScale } : {}),
         ...(typeof body.autoConvertToSignup === "boolean" ? { autoConvertToSignup: body.autoConvertToSignup } : {}),
         ...(typeof body.maxEventsPerDrain === "number" ? { maxEventsPerDrain: body.maxEventsPerDrain } : {}),
+        ...(body.weights && typeof body.weights === "object" && !Array.isArray(body.weights)
+          ? {
+              weights: Object.fromEntries(
+                Object.entries(body.weights).filter(([, w]) => typeof w === "number" && Number.isFinite(w) && w >= 0),
+              ) as DispositionWeights,
+            }
+          : {}),
       });
       if (Array.isArray(body.webhookTargets)) {
         for (const rawTarget of body.webhookTargets) {
@@ -1762,154 +1774,15 @@ export function createMockHandler(opts: MockServicesOptions = {}): MockHandlerRu
         : typeof body.hours === "number" && Number.isFinite(body.hours)
           ? Math.max(0, Math.round(body.hours * 3_600_000))
           : 0;
-      if (advanceMsRaw > 0 && body.advanceClock !== false) {
-        registry.clock.advance(advanceMsRaw);
-      }
-      const nowMs = registry.clock.now();
-      const summary = ctx.state.livingWorld.drainDue(nowMs);
-      const pop = ctx.state.livingWorld.getPopulation();
-      const l2 = getLayer2State(ctx.state);
-
-      // 1. Sync LinkedIn invitation & connection state from world population
-      for (const inv of ctx.state.linkedinInvitations.values()) {
-        const invHandle = inv.handle ?? inv.toHandle ?? "";
-        const invInvitee = inv.invitee ?? (invHandle ? `urn:li:person:${invHandle}` : "");
-        const person =
-          (invHandle ? pop.resolveByAnyIdentifier(invHandle) : undefined) ??
-          (invInvitee ? pop.resolveByAnyIdentifier(invInvitee) : undefined);
-        if (person && person.linkedin.connectionStatus !== "none") {
-          inv.status = person.linkedin.connectionStatus;
-          if (person.linkedin.respondedAtMs) {
-            inv.updatedAtMs = Math.max(inv.updatedAtMs, person.linkedin.respondedAtMs);
-          }
-          if (inv.status === "accepted" && invHandle) {
-            ctx.state.linkedinConnections.set(invHandle, {
-              id: inv.id,
-              handle: invHandle,
-              invitee: invInvitee,
-              status: "accepted",
-              updatedAtMs: inv.updatedAtMs,
-            });
-          }
-        }
-      }
-
-      // 2. Mirror Gmail inbox rows & email replies/bounces into gmailWeb + emailMessages
-      for (const row of summary.gmailInboxRows) {
-        const rowId = registry.nextId(ctx.state, "gmr");
-        ctx.state.gmailWeb.rows.push({
-          id: rowId,
-          bucket: row.bucket,
-          fromEmail: row.fromEmail,
-          fromName: row.fromName,
-          subject: row.subject,
-          snippet: row.snippet,
-          threadId: row.threadId ?? registry.nextId(ctx.state, "thr"),
-          receivedLabel: new Date(row.atMs).toUTCString(),
-          ...(row.bouncedRecipient ? { bouncedRecipient: row.bouncedRecipient } : {}),
-          kind: row.kind,
-          createdAtMs: row.atMs,
-        });
-        const emlId = registry.nextId(ctx.state, "lw_eml");
-        ctx.state.emailMessages.set(emlId, {
-          id: emlId,
-          provider: "resend",
-          from: row.fromEmail,
-          to: ["ops@ntwrk.party"],
-          subject: row.subject,
-          text: row.snippet,
-          status: row.kind === "bounce" ? "bounced" : row.kind === "stop" ? "unsubscribed" : "delivered",
-          opened: true,
-          clicked: false,
-          createdAtMs: row.atMs,
-        });
-      }
-
-      // 3. Apply per-surface twin state mutations & dispatch real signed HTTP webhooks
-      const dispatchedWebhooks: DispatchedWebhookResult[] = [];
-      for (const em of summary.webhooks) {
-        if (
-          SOCIAL_PLATFORMS.includes(em.service as SocialPlatform) &&
-          (em.eventType === "dm_reply" || em.eventType === "stop" || em.eventType === "spam_report") &&
-          typeof em.payload.body === "string"
-        ) {
-          const senderHandle =
-            typeof em.payload.senderHandle === "string"
-              ? em.payload.senderHandle
-              : typeof em.payload.from_handle === "string"
-                ? em.payload.from_handle
-                : em.personId;
-          ctx.state.socialDms.push({
-            id: registry.nextId(ctx.state, `${em.service}_in`),
-            platform: em.service as SocialPlatform,
-            fromHandle: senderHandle,
-            toHandle: "ntwrk_official",
-            text: em.payload.body,
-            createdAtMs: em.atMs,
-            delivered: true,
-          });
-        } else if (em.service === "love") {
-          const matchId = typeof em.payload.matchId === "string" ? em.payload.matchId : "";
-          const match = matchId ? l2.loveMatches.get(matchId) : undefined;
-          if (match) {
-            if (em.eventType === "message.received" && typeof em.payload.text === "string") {
-              match.messages.push({
-                id: registry.nextId(ctx.state, "dmsg"),
-                sender: "prospect",
-                text: em.payload.text,
-                sentAtMs: em.atMs,
-              });
-            } else if (em.eventType === "match.reported") {
-              l2.loveMatches.set(matchId, { ...match, reported: true });
-            } else if (em.eventType === "match.expired") {
-              l2.loveMatches.set(matchId, { ...match, unmatched: true });
-            }
-          }
-        } else if (em.service === "twilio" && em.format === "form" && em.formParams) {
-          const fromPhone = em.formParams.From ?? "";
-          const smsBody = em.formParams.Body ?? "";
-          if (fromPhone && (em.formParams.OptOutType === "STOP" || classifyTwilioKeyword(smsBody) === "opt_out")) {
-            ctx.state.twilioOptedOut.add(fromPhone);
-          }
-          if (smsBody) {
-            ctx.state.twilioMessages.push({
-              sid: em.formParams.MessageSid ?? registry.nextId(ctx.state, "SM"),
-              account_sid: em.formParams.AccountSid ?? "ACmock",
-              from: fromPhone,
-              to: em.formParams.To ?? "+14155550100",
-              body: smsBody,
-              direction: "inbound",
-              status: "received",
-              date_created: new Date(em.atMs).toUTCString(),
-            });
-          }
-        } else if (em.service === "dub" && em.eventType === "link.clicked") {
-          const slug = typeof em.payload.key === "string" ? em.payload.key : typeof em.payload.slug === "string" ? em.payload.slug : "";
-          const linkId = slug ? ctx.state.dubBySlug.get(slug) : undefined;
-          const link = linkId ? ctx.state.dubLinks.get(linkId) : undefined;
-          if (link) {
-            link.clicks += 1;
-            link.updatedAtMs = em.atMs;
-          }
-        }
-
-        const results =
-          em.format === "form"
-            ? await webhooks.dispatchForm(
-                ctx.state,
-                em.service,
-                em.eventType,
-                em.formParams ?? {},
-                em.callbackUrl,
-              )
-            : await webhooks.dispatch(ctx.state, em.service, em.eventType, em.payload);
-        for (const r of results) dispatchedWebhooks.push(r);
-      }
-
+      const { world, citizens, dispatchedWebhooks } = await advanceSimulation(
+        ctx,
+        body.advanceClock === false ? {} : { advanceMs: advanceMsRaw },
+      );
       return jsonResponse({
         ok: true,
-        ...summary,
+        ...world,
         iso: registry.clock.iso(),
+        citizens,
         dispatchedWebhooks,
       });
     }
@@ -1917,12 +1790,12 @@ export function createMockHandler(opts: MockServicesOptions = {}): MockHandlerRu
     if (path === "/_mock/tick" && req.method === "POST") {
       const body = await parseJsonBody(req);
       const hours = Math.max(0.25, numField(body, "hours", 1));
-      if (body.advanceClock !== false) {
-        registry.clock.advance(Math.round(hours * 3_600_000));
-      }
+      const { world, citizens, dispatchedWebhooks } = await advanceSimulation(
+        ctx,
+        body.advanceClock === false ? {} : { advanceMs: Math.round(hours * 3_600_000) },
+      );
       const ads = advanceAdAuctions(ctx, hours);
       const social = advanceSocialEngagement(ctx, hours);
-      const citizens = await tickCitizens(ctx);
       return jsonResponse({
         ok: true,
         nowMs: registry.clock.now(),
@@ -1930,6 +1803,8 @@ export function createMockHandler(opts: MockServicesOptions = {}): MockHandlerRu
         ads,
         social,
         citizens,
+        world,
+        dispatchedWebhooks,
       });
     }
 

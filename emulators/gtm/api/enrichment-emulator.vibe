@@ -1,0 +1,190 @@
+// spec/index.md, "Story: Rehearse a market"
+import { Schema as S } from "effect";
+import { createMarket, type Market } from "../../world/market.vibe";
+import { defaultScenario, hexOf, isLoopback, markOf, type Company } from "../../world/scenario.vibe";
+import { findNamed, findStrong, fundingOf, hasPhrase, linkedinOf, rowsOf, same, whereOf, type Row } from "./apollo-directory.vibe";
+import { matchDetail } from "./apollo-query.vibe";
+import { read, startVendor, throttled, type Call, type Reply } from "./data-vendor.vibe";
+import { jsonText, sha256 } from "./shared.host.ts";
+
+export const peopleDataLabsKey = "sim-pdl-api-key";
+export const clayWebhookToken = "sim-clay-webhook-token";
+export const clayTablePath = "/v3/sources/webhook/pull-in-data-from-a-webhook-50000000-0000-4000-8000-000000000001";
+export const clayDelayMs = 5 * 60_000;
+
+type Provider = "peopledatalabs" | "clay";
+type Enriched = { provider: Provider; id: string | null; credits: number; at_ms: number; likelihood?: number; callback_url?: string | null };
+
+const text = S.NonEmptyString.check(S.isTrimmed(), S.isMaxLength(254));
+const optional = S.optionalKey(text);
+const likelihood = S.optionalKey(S.String.check(S.isPattern(/^(?:[1-9]|10)$/)));
+const bareDomain = (website: string) => website.toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
+const profileUrl = (value: string) => value.replace(/^https?:\/\//i, "").replace(/^www\./i, "");
+const detailOf = (input: Record<string, unknown>) =>
+  read(matchDetail, Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined && value !== "")));
+
+const personQuery = S.Struct({
+  api_key: optional, pdl_id: optional, email: optional, phone: optional, profile: optional, name: optional, first_name: optional, last_name: optional,
+  company: optional, location: optional, min_likelihood: likelihood, pretty: optional, titlecase: optional,
+});
+const companyQuery = S.Struct({
+  api_key: optional, pdl_id: optional, name: optional, website: optional, profile: optional, location: optional, min_likelihood: likelihood, pretty: optional, titlecase: optional,
+});
+
+const failure = (status: number, type: string, message: string): Reply => ({ status, body: { status, error: { type, message } } });
+const missing = failure(404, "not_found", "No records were found matching your request");
+const bands: readonly (readonly [most: number, label: string])[] = [
+  [10, "1-10"], [50, "11-50"], [200, "51-200"], [500, "201-500"], [1000, "501-1000"], [5000, "1001-5000"], [10_000, "5001-10000"],
+];
+const sizeOf = (employees: number) => bands.find(([most]) => employees <= most)?.[1] ?? "10001+";
+const levels: Readonly<Record<string, string>> = { c_suite: "cxo", founder: "owner", head: "director", intern: "training" };
+const slugOf = (name: string) => name.toLowerCase().replace(/\s+/g, "-");
+const pdlId = (id: string) => sha256(id).slice(0, 28);
+const placeOf = (place: { readonly city: string; readonly state: string | null; readonly country: string | null }) => ({
+  name: whereOf(place).toLowerCase(), locality: place.city.toLowerCase(), region: place.state?.toLowerCase() ?? null, country: place.country?.toLowerCase() ?? null,
+});
+
+function findPerson(market: Market, input: typeof personQuery.Type): { row: Row; likelihood: number } | undefined {
+  const rows = rowsOf(market);
+  const { pdl_id, email, phone, profile, name, first_name, last_name, company, location } = input;
+  const strong = rows.find(row => pdlId(row.person.id) === pdl_id || (phone !== undefined && row.person.phone === "+" + phone.replace(/\D/g, ""))) ??
+    findStrong(rows, detailOf({ email, linkedin_url: profile && profileUrl(profile) }) ?? {});
+  const full = name ?? (first_name && last_name ? first_name + " " + last_name : undefined);
+  if (strong) return { row: strong, likelihood: full === undefined ? 9 : same(full, strong.person.name) ? 10 : 4 };
+  const near = rows.filter(row => full !== undefined && same(full, row.person.name));
+  const employed = company === undefined ? undefined :
+    near.find(row => same(company, row.company.name) || same(bareDomain(company), row.company.domain));
+  const local = (row: Row) => location !== undefined && hasPhrase(whereOf({ ...row, city: row.person.city }), location);
+  if (employed) return { row: employed, likelihood: local(employed) ? 8 : 7 };
+  const placed = company === undefined ? near.find(local) : undefined;
+  return placed && { row: placed, likelihood: 4 };
+}
+
+function personRecord(row: Row) {
+  const { person, company, first, last, email } = row;
+  const { handles, title, seniority, phone } = person;
+  const home = placeOf({ ...row, city: person.city });
+  const linkedin = linkedinOf(person)?.replace("http://www.", "") ?? null;
+  return {
+    id: pdlId(person.id), full_name: person.name.toLowerCase(), first_name: first.toLowerCase(), last_name: last.toLowerCase(),
+    linkedin_url: linkedin, linkedin_username: handles.linkedin ?? null, twitter_url: handles.x ? "twitter.com/" + handles.x : null, twitter_username: handles.x ?? null,
+    facebook_url: handles.facebook ? "facebook.com/" + handles.facebook : null, facebook_username: handles.facebook ?? null,
+    work_email: email, recommended_personal_email: null, personal_emails: [], emails: email ? [{ address: email, type: "current_professional" }] : [],
+    mobile_phone: phone, phone_numbers: phone ? [phone] : [], job_title: title.toLowerCase(),
+    job_title_levels: [Object.hasOwn(levels, seniority) ? levels[seniority] : seniority],
+    job_company_id: slugOf(company.name), job_company_name: company.name.toLowerCase(), job_company_website: company.domain,
+    job_company_industry: company.industry.toLowerCase(), job_company_size: sizeOf(company.employees),
+    job_company_linkedin_url: "linkedin.com/company/" + slugOf(company.name),
+    location_name: home.name, location_locality: home.locality, location_region: home.region, location_country: home.country,
+  };
+}
+
+function companyRecord(company: Company) {
+  const { name, domain, industry, employees, founded, stage } = company;
+  return {
+    id: slugOf(name), name: name.toLowerCase(), display_name: name, size: sizeOf(employees), employee_count: employees, founded, industry: industry.toLowerCase(),
+    location: placeOf(company), linkedin_url: "linkedin.com/company/" + slugOf(name), website: domain, type: stage === "public" ? "public" : "private",
+    latest_funding_stage: fundingOf(company)?.[1].toLowerCase().replace(" ", "_") ?? null, tags: [industry.toLowerCase()], ticker: null,
+  };
+}
+
+function findCompany(market: Market, { pdl_id, name, website, profile, location }: typeof companyQuery.Type) {
+  const known = market.companies();
+  const strong = known.find(row => (website !== undefined && row.domain === bareDomain(website)) || pdl_id === slugOf(row.name) ||
+    (profile !== undefined && profileUrl(profile).toLowerCase().replace(/\/$/, "") === "linkedin.com/company/" + slugOf(row.name)));
+  if (strong) return { company: strong, likelihood: 10 };
+  const named = known.find(row => name !== undefined && same(name, row.name));
+  return named && { company: named, likelihood: location !== undefined && hasPhrase(whereOf(named), location) ? 8 : 6 };
+}
+
+function peopleDataLabs(market: Market, { req, state }: Call<Provider, Enriched>): Reply {
+  const quota = state.quotas.peopledatalabs;
+  if ((req.headers["x-api-key"] ?? req.query.api_key) !== peopleDataLabsKey) return failure(401, "authentication_error", "Request contained a missing or invalid key");
+  if (throttled(quota)) return failure(429, "rate_limit_error", "An error occurred due to requests hitting the API too quick");
+  if (quota.credits < 1) return failure(402, "payment_required", "You have hit your account maximum for enrichment (all matches used)");
+  const spend = (match: { id: string; likelihood: number } | undefined, minimum: string | undefined, record: (likelihood: number) => object): Reply => {
+    if (!match || match.likelihood < Number(minimum ?? 2)) return missing;
+    quota.credits--;
+    state.records.push({ provider: "peopledatalabs", id: match.id, credits: 1, at_ms: market.now(), likelihood: match.likelihood });
+    return { status: 200, body: record(match.likelihood), headers: { "x-call-credits-spent": "1", "x-totallimit-remaining": String(quota.credits) } };
+  };
+  if (req.pathname === "/v5/company/enrich") {
+    const input = read(companyQuery, req.query);
+    if (!input || !(input.name ?? input.website ?? input.profile ?? input.pdl_id)) {
+      return failure(400, "invalid_request_error", "Request must contain a name, website, profile or pdl_id");
+    }
+    const found = findCompany(market, input);
+    return spend(found && { id: found.company.id, likelihood: found.likelihood }, input.min_likelihood,
+      score => ({ status: 200, ...found ? companyRecord(found.company) : {}, likelihood: score }));
+  }
+  const input = read(personQuery, req.query);
+  const named = input && (input.name ?? (input.first_name && input.last_name)) && (input.company ?? input.location);
+  if (!input || !(input.pdl_id ?? input.email ?? input.phone ?? input.profile ?? named)) {
+    return failure(400, "invalid_request_error", "Request must contain a pdl_id, profile, email or phone, or a name with a company or location");
+  }
+  const found = findPerson(market, input);
+  return spend(found && { id: found.row.person.id, likelihood: found.likelihood }, input.min_likelihood,
+    score => ({ status: 200, likelihood: score, data: found ? personRecord(found.row) : null, dataset_version: "31.0" }));
+}
+
+function enrichRow(market: Market, row: Readonly<Record<string, unknown>>) {
+  const columns = new Map(Object.entries(row).flatMap(([name, value]) =>
+    typeof value === "string" && value.trim() ? [[name.trim().toLowerCase().replace(/[\s-]+/g, "_"), value.trim()] as const] : []));
+  const first = (...names: readonly string[]) => names.map(name => columns.get(name)).find(value => value !== undefined);
+  const website = first("company_domain", "domain", "website");
+  const domain = website && bareDomain(website);
+  const organization_name = first("company_name", "company", "organization_name");
+  const name = first("full_name", "name") ?? ([first("first_name"), first("last_name")].filter(part => part).join(" ") || undefined);
+  const rows = rowsOf(market);
+  const linkedin = first("linkedin_url", "linkedin");
+  const strong = findStrong(rows, detailOf({ email: first("email", "work_email"), linkedin_url: linkedin && profileUrl(linkedin) }) ?? {});
+  const person = strong ?? findNamed(rows, detailOf({ name, organization_name: domain ? undefined : organization_name, domain }) ?? {});
+  const company = person?.company ?? market.companies().find(item => domain ? item.domain === domain : organization_name !== undefined && same(organization_name, item.name));
+  const latest = company?.signals.toSorted((a, b) => b.atMs - a.atMs).at(0);
+  return {
+    id: person?.person.id ?? company?.id ?? null, credits: Number(Boolean(company)) + Number(Boolean(person)),
+    columns: {
+      company_name: company?.name ?? null, company_domain: company?.domain ?? null, company_industry: company?.industry ?? null,
+      company_employees: company?.employees ?? null, company_location: company ? whereOf(company) : null, latest_signal: latest?.text ?? null, latest_signal_url: latest?.url ?? null,
+      full_name: person?.person.name ?? null, job_title: person?.person.title ?? null, linkedin_url: person ? linkedinOf(person.person) : null,
+      work_email: person?.email ?? null, work_email_status: person?.person.reportedEmailState ?? null,
+    },
+  };
+}
+
+function clay(market: Market, { req, state }: Call<Provider, Enriched>): Reply {
+  const quota = state.quotas.clay;
+  const row = read(S.Record(S.String, S.Unknown), req.body);
+  if (req.headers["x-clay-webhook-auth"] !== clayWebhookToken) return { status: 401, body: { success: false, message: "Invalid webhook token" } };
+  if (throttled(quota)) return { status: 429, body: { success: false, message: "Too many requests" } };
+  if (!row || !Object.keys(row).length) return { status: 400, body: { success: false, message: "Send one JSON object for each row" } };
+  const { callback_url } = row;
+  if (callback_url !== undefined && !(typeof callback_url === "string" && isLoopback(callback_url))) {
+    return { status: 400, body: { success: false, message: "Only a loopback callback_url is simulated" } };
+  }
+  const { id, credits, columns } = enrichRow(market, row);
+  const funded = quota.credits >= credits;
+  if (funded) quota.credits -= credits;
+  const row_id = "r_" + hexOf(markOf(market.truth().seed, "clay", state.records.length + 1));
+  state.records.push({ provider: "clay", id, credits: funded ? credits : 0, at_ms: market.now(), callback_url: callback_url ?? null });
+  if (callback_url !== undefined) {
+    market.webhook({ url: callback_url, userAgent: "Clay/1.0", account: "clay", delayMs: clayDelayMs,
+      body: jsonText({ row_id, row, enrichment_status: !funded ? "out_of_credits" : id ? "found" : "not_found", enriched: funded ? columns : null }) });
+  }
+  return { status: 200, body: { success: true } };
+}
+
+const routes: Readonly<Record<string, (market: Market, call: Call<Provider, Enriched>) => Reply>> = {
+  "GET /v5/person/enrich": peopleDataLabs, "GET /v5/company/enrich": peopleDataLabs, ["POST " + clayTablePath]: clay,
+};
+
+export async function startEnrichmentEmulator(port = 0, market: Market = createMarket(defaultScenario)): Promise<{ origin: string; market: Market; close: () => Promise<void> }> {
+  const service = await startVendor<Provider, Enriched>({
+    service: "enrichment", port, market, quotas: () => ({ peopledatalabs: { credits: 100, refusals: 0 }, clay: { credits: 1000, refusals: 0 } }),
+    answer(call) {
+      const route = call.req.method + " " + call.req.pathname;
+      return Object.hasOwn(routes, route) ? routes[route](market, call) : undefined;
+    },
+  });
+  return { ...service, market };
+}

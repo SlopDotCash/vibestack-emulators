@@ -1,9 +1,10 @@
 import type { LatLng } from "./venues.vibe";
 import { refuse } from "../environment.host.ts";
+import { fixedText } from "../text.host.ts";
 
 type Address = Readonly<Record<string, string>>;
 
-export const fixed = (value: number) => Number(value.toFixed(7));
+export const fixed = (value: number) => Number(fixedText(value, 7));
 export const SOUTH = 36.8925;
 export const WEST = -120.109;
 export const ALDERBROOK = { name: "Alderbrook", center: { latitude: 36.9, longitude: -120.1 } as LatLng, box: [36.8875, 36.9125, -120.1150, -120.0850] as const, population: 8400 };

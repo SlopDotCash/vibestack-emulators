@@ -53,4 +53,33 @@ export async function instantly(call) {
   assert.match(last.items[0].body.text, /unsubscribe/);
   assert.deepEqual(await read(next), last);
   assert.deepEqual(await read(inbox.replace("limit=1", "limit=100")), { items: [...first.items, ...last.items] });
+  await campaign(call);
+}
+
+// spec/index.md, "Story: Rehearse a market"
+async function campaign(call) {
+  const send = (path, body, options) => call("/api/v2/" + path, { as: "instantly", method: "POST", body, ...options });
+  const every = Object.fromEntries(["0", "1", "2", "3", "4", "5", "6"].map(day => [day, true]));
+  const draft = {
+    name: "Contract workshop", email_list: ["studio@field-notes.example"], daily_limit: 30, stop_on_reply: true, open_tracking: true,
+    campaign_schedule: { schedules: [{ name: "Every day", timing: { from: "00:00", to: "23:59" }, days: every, timezone: "America/New_York" }] },
+    sequences: [{ steps: [{ type: "email", delay: 1, variants: [{ subject: "Open workshop", body: "Hello {{firstName}}. Reply STOP to opt out." }] }] }],
+  };
+  await send("campaigns", { ...draft, name: "" }, { status: 400 });
+  const created = await send("campaigns", draft);
+  assert.equal(created.status, 0);
+  const lead = await send("leads", { campaign: created.id, email: "sam@orbit.example", first_name: "Sam" });
+  assert.equal(lead.campaign, created.id);
+  assert.equal(lead.status, 1);
+  const sent = () => call("/api/v2/emails?email_type=sent&campaign_id=" + created.id, { as: "instantly" });
+  await call("/__control/clock", { body: { advance_ms: 3600000 } });
+  assert.deepEqual(await sent(), { items: [] });
+  assert.equal((await send("campaigns/" + created.id + "/activate")).status, 1);
+  assert.deepEqual(await sent(), { items: [] });
+  await call("/__control/clock", { body: { advance_ms: 3600000 } });
+  const { items: [message] } = await sent();
+  assert.equal(message.lead, "sam@orbit.example");
+  assert.equal(message.ue_type, 1);
+  assert.equal(message.body.text, "Hello Sam. Reply STOP to opt out.");
+  await send("webhooks", { target_hook_url: "https://studio.example/hook", event_type: "reply_received" }, { status: 400 });
 }

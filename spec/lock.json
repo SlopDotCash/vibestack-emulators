@@ -89,6 +89,44 @@
         "160bf84ac1ae",
         "34426f3ccfae",
         "a6f408368cd3"
+      ],
+      "## Story: Rehearse a market": [
+        "e8be62c2dd8b"
+      ],
+      "Story: Rehearse a market / Nobody replies before delivery": [
+        "3323eaa17459",
+        "641da11792e5"
+      ],
+      "Story: Rehearse a market / Nobody replies after STOP": [
+        "c0361746885d",
+        "9ca4e9afd57e",
+        "76d64bead14d"
+      ],
+      "Story: Rehearse a market / A hard bounce never replies": [
+        "223e939a29c8",
+        "dc565cce7f3d",
+        "76d64bead14d"
+      ],
+      "Story: Rehearse a market / The same seed gives the same outcome": [
+        "a4fb747a1657",
+        "8c0f73c3512d",
+        "76d64bead14d"
+      ],
+      "Story: Rehearse a market / One account never sees another's mail": [
+        "4d5a8400fa16",
+        "4507484a1511"
+      ],
+      "Story: Rehearse a market / A repeated invitation while one is pending is refused": [
+        "93232a3dab53",
+        "c48dbd828072"
+      ],
+      "Story: Rehearse a market / People answer while awake and expect mail in working hours": [
+        "fe66dbf586c1",
+        "9af0e08463c8"
+      ],
+      "Story: Rehearse a market / A second person at a company waits 48 hours, and an account sends at most 50 emails a day": [
+        "248192a4bf2c",
+        "15aca27a0cec"
       ]
     }
   },

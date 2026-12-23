@@ -1,3 +1,4 @@
+import { fixedText } from "../text.host.ts"
 export interface LatLng { readonly latitude: number; readonly longitude: number }
 
 export interface OpeningPeriod { readonly day: number; readonly open: string; readonly close: string }
@@ -179,7 +180,7 @@ function venue(kindIndex: number, cy: number, cx: number, slot: number): Venue |
   if (kind === undefined || slot >= Math.floor(kind[4] + unit(`${kindIndex}/${cy}/${cx}`))) return undefined;
   const id = `venue_${kindIndex}_${cy}_${cx}_${slot}`;
   const roll = (what: string) => unit(id + "/" + what);
-  const location = { latitude: Number(((cy + roll("y")) * CELL).toFixed(6)), longitude: Number(((cx + roll("x")) * CELL).toFixed(6)) };
+  const location = { latitude: Number(fixedText((cy + roll("y")) * CELL, 6)), longitude: Number(fixedText((cx + roll("x")) * CELL, 6)) };
   const city = venueCity(location);
   if (city === undefined) return undefined;
   const [primaries, also, label, nouns, , priceRange, , open, close, food] = kind;

@@ -6,6 +6,7 @@ import { isMarker } from "../data/markers.vibe";
 import { fixtureTime, type FixtureClock, handleClockControl, isLoopbackAuthority, Refusal } from "./shared.vibe";
 import { sha256 } from "./shared.host.ts";
 import { decodeBase64Text, randomBase64Url } from "./reddit.host.ts";
+import { fixedText } from "../text.host.ts";
 
 type Json = Record<string, unknown>;
 interface Account { id: string; name: string; created_utc: number; link_karma: number; comment_karma: number }
@@ -315,7 +316,7 @@ export async function createRedditEmulator(options: EmulatorOptions = {}): Promi
     c.state.usage[client] = current;
     current.used += 1;
     res.setHeader("x-ratelimit-used", String(current.used));
-    res.setHeader("x-ratelimit-remaining", (Math.max(0, LIMIT.requests - current.used)).toFixed(1));
+    res.setHeader("x-ratelimit-remaining", fixedText(Math.max(0, LIMIT.requests - current.used), 1));
     res.setHeader("x-ratelimit-reset", String(Math.ceil(current.start + LIMIT.windowS - now)));
     return current.used > LIMIT.requests;
   }

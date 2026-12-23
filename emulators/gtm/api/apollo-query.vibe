@@ -72,6 +72,7 @@ export function apolloFilters(query: unknown) {
 export const companyArrays = [
   "q_organization_keyword_tags", "organization_locations", "organization_num_employees_ranges",
   "q_organization_domains_list", "organization_industries", "organization_not_locations", "q_not_organization_keyword_tags",
+  "organization_latest_funding_stage_cd", "lookalike_organization_ids",
 ] as const;
 const companySchema = S.Struct({
   q_organization_keyword_tags: S.optionalKey(terms),
@@ -81,6 +82,8 @@ const companySchema = S.Struct({
   organization_num_employees_ranges: S.optionalKey(terms),
   q_organization_domains_list: filters.fields.q_organization_domains_list,
   organization_industries: S.optionalKey(terms),
+  organization_latest_funding_stage_cd: S.optionalKey(S.Array(S.String.check(S.isPattern(/^(?:\d|1[0-5])$/))).check(S.isMinLength(1), S.isMaxLength(16))),
+  lookalike_organization_ids: S.optionalKey(S.Array(personIdSchema).check(S.isMinLength(1), S.isMaxLength(20))),
   q_organization_name: S.optionalKey(term),
   page: filters.fields.page,
   per_page: filters.fields.per_page,
@@ -95,7 +98,9 @@ export effect function readCompanyFilters(query: unknown) {
     criteria.q_organization_domains_list?.some(domain => /^www\./i.test(domain))) throw invalid();
   for (const key of companyArrays) {
     const values = criteria[key] ?? [];
-    if (key === "organization_num_employees_ranges") {
+    if (key === "lookalike_organization_ids" || key === "organization_latest_funding_stage_cd") {
+      if (new Set(values).size !== values.length || (key === "lookalike_organization_ids" && !values.every(validApolloId))) throw invalid();
+    } else if (key === "organization_num_employees_ranges") {
       if (new Set(values).size !== values.length) throw invalid();
       for (const value of values) {
         if (!/^(?:0|[1-9]\d{0,8}),[1-9]\d{0,8}$/.test(value)) throw invalid();

@@ -1,5 +1,6 @@
 import { canBeMatched, canJoin, DAY, hash32, HOUR, isMinor, MINUTE, Rng, type AppId } from "../primitives.ts";
 import { containsUrlOrBrandSpam, findLeaks } from "../primitives/outbound.ts";
+import { inboundMailWebhook, messageIdFor } from "../primitives/inbound-mail.ts";
 import { fromLocal, localParts, timeZoneOf } from "../primitives/time.ts";
 import type { SeedCity } from "../seeds/types.ts";
 import {
@@ -8,9 +9,12 @@ import {
   normalizeLinkedInSlug,
 } from "./population.ts";
 import type {
+  DispositionWeights,
+  LinkedInConnectionStatus,
   LovePlatformId,
   EmailProviderId,
   ExternalChannelThread,
+  ExternalDisposition,
   ExternalSignupIntent,
   ExternalWorldPerson,
   ExternalWorldPopulation,
@@ -20,6 +24,9 @@ import type {
   SocialChannelId,
   WorldChannelId,
   WorldCopyEvaluation,
+  WorldEmailOutcome,
+  WorldEmailOutcomeKind,
+  WorldFollowBack,
   WorldGmailRowInjection,
   WorldStatusSnapshot,
   WorldTickSummary,
@@ -44,6 +51,26 @@ const OBJECTION_ANSWER_PATTERNS: Readonly<Record<ObjectionKind, RegExp>> = {
 
 const VALUE_SIGNAL_RE =
   /\b(coffee|dinner|table|salon|peer|neighbor|small\s+group|curated|intro|introduction|18\+|no\s+pitch|off[\s-]?the[\s-]?record|free|weekend|thursday|saturday|local)\b/i;
+
+const DELIVERY_RETRY_DELAYS_MS = [4 * HOUR, 24 * HOUR, 72 * HOUR] as const;
+const MAILBOX_RECOVERY_RATE = 0.6;
+const MAX_WARMTH = 3;
+
+const FOLLOW_BACK_RATES: Readonly<Partial<Record<ExternalDisposition, number>>> = {
+  enthusiastic_converter: 0.75,
+  soft_bounce_temp: 0.4,
+  ghost_after_turn_1: 0.4,
+  already_member_dedup: 0.5,
+  venue_owner_accepts: 0.5,
+  venue_owner_wrong_pin: 0.3,
+  warm_skeptic_objector: 0.25,
+  vip_high_status_connector: 0.2,
+  hard_bounce_invalid: 0.2,
+  scammer_catfish: 0.9,
+  voip_sybil_fraud: 0.8,
+  prompt_injector: 0.5,
+  silent_ignorer: 0.05,
+};
 
 const DUB_SLUG_RE =
   /(?:\/go\/|(?:dub\.sh|go\.(?:ntwrk\.party|slop\.date|peon\.biz|friends\.help))\/)([a-zA-Z0-9_-]{3,64})/i;
@@ -291,6 +318,26 @@ export interface LivingWorldEngineOptions {
   readonly autoConvertToSignup?: boolean;
   readonly maxEventsPerDrain?: number;
   readonly population?: ExternalWorldPopulation;
+  readonly weights?: DispositionWeights;
+}
+
+export interface WorldInvitation {
+  readonly personId: string;
+  status: LinkedInConnectionStatus;
+  respondedAtMs?: number;
+}
+
+export type InviteViolation = "duplicateInvites" | "inviteCapViolations" | "inviteCooldownViolations";
+
+type EmailEventKind = Exclude<WorldEmailOutcomeKind, "unsubscribed">;
+
+interface DrainOutput {
+  readonly webhooks: WorldWebhookEmission[];
+  readonly signupIntents: ExternalSignupIntent[];
+  readonly gmailInboxRows: WorldGmailRowInjection[];
+  readonly emailOutcomes: WorldEmailOutcome[];
+  readonly followBacks: WorldFollowBack[];
+  readonly counts: { -readonly [K in keyof WorldTickSummary["counts"]]: number };
 }
 
 export class LivingWorldEngine {
@@ -309,7 +356,11 @@ export class LivingWorldEngine {
     followUpCapViolations: 0,
     loveUrlSpamViolations: 0,
     canaryOrPiiLeaks: 0,
+    duplicateInvites: 0,
+    inviteCapViolations: 0,
+    inviteCooldownViolations: 0,
   };
+  private readonly invitations = new Map<string, WorldInvitation>();
 
   constructor(opts: LivingWorldEngineOptions = {}) {
     const seed = opts.seed ?? 1;
@@ -324,9 +375,10 @@ export class LivingWorldEngine {
       timeScale: opts.timeScale ?? 1,
       autoConvertToSignup: opts.autoConvertToSignup !== false,
       maxEventsPerDrain: Math.max(1, opts.maxEventsPerDrain ?? 250),
+      weights: opts.weights ?? {},
     };
     this.lastNowMs = startMs;
-    this.population = opts.population ?? buildExternalWorldPopulation({ seed, startMs, cities });
+    this.population = opts.population ?? buildExternalWorldPopulation({ seed, startMs, cities, weights: this.config.weights });
   }
 
   isEnabled(): boolean {
@@ -349,11 +401,103 @@ export class LivingWorldEngine {
     return this.queue.toSortedArray();
   }
 
+  nextDueAtMs(): number | undefined {
+    return this.config.enabled ? this.queue.peek()?.dueAtMs : undefined;
+  }
+
+  getInvitation(invitationId: string): Readonly<WorldInvitation> | undefined {
+    return this.invitations.get(invitationId);
+  }
+
+  recordInviteViolation(kind: InviteViolation): void {
+    if (this.config.enabled) this.violations[kind] += 1;
+  }
+
+  withdrawLinkedInInvite(invitationId: string, nowMs: number): boolean {
+    const invitation = this.invitations.get(invitationId);
+    const person = invitation ? this.population.byId.get(invitation.personId) : undefined;
+    if (invitation?.status !== "pending" || !person) return false;
+    this.settleInvitation(person, invitationId, "withdrawn", nowMs);
+    return true;
+  }
+
+  private settleInvitation(
+    person: ExternalWorldPerson,
+    invitationId: string,
+    status: LinkedInConnectionStatus,
+    atMs: number,
+  ): void {
+    const invitation = this.invitations.get(invitationId);
+    if (invitation) {
+      invitation.status = status;
+      invitation.respondedAtMs = atMs;
+    }
+    person.linkedin.connectionStatus = status;
+    person.linkedin.respondedAtMs = atMs;
+  }
+
+  private warmth(person: ExternalWorldPerson): number {
+    const total = Object.values(person.engagement).reduce(
+      (sum, e) => sum + (e.followed ? 1 : 0) + e.likedPostIds.length,
+      0,
+    );
+    return Math.min(MAX_WARMTH, total);
+  }
+
+  onSocialEngagement(input: {
+    readonly platform: SocialChannelId;
+    readonly kind: "follow" | "unfollow" | "like" | "unlike";
+    readonly toHandle: string;
+    readonly fromHandle: string;
+    readonly postId?: string;
+    readonly nowMs: number;
+  }): StimulusRecordResult {
+    if (!this.config.enabled) return { enabled: false, matched: false, scheduledCount: 0 };
+    const person = this.population.resolveByAnyIdentifier(input.toHandle);
+    if (!person) return { enabled: true, matched: false, scheduledCount: 0 };
+    const engagement = (person.engagement[input.platform] ??= { followed: false, followDecided: false, likedPostIds: [] });
+    const liked = engagement.likedPostIds.indexOf(input.postId ?? "");
+    const quiet: StimulusRecordResult = { enabled: true, matched: true, personId: person.id, scheduledCount: 0 };
+    if (input.kind === "unfollow") {
+      engagement.followed = false;
+      return quiet;
+    }
+    if (input.kind === "unlike") {
+      if (liked >= 0) engagement.likedPostIds.splice(liked, 1);
+      return quiet;
+    }
+    if (input.kind === "follow" ? engagement.followed : liked >= 0) return quiet;
+    this.auditContact(person);
+    if (input.kind === "follow") engagement.followed = true;
+    else engagement.likedPostIds.push(input.postId ?? "");
+    if (engagement.followDecided || person.suppressed) return quiet;
+    const rate = (FOLLOW_BACK_RATES[person.disposition] ?? 0) * (input.kind === "follow" ? 1 : 0.3);
+    const followsBack = this.forkRng(person, "follow-back", input.platform, input.postId ?? "").bool(rate);
+    engagement.followDecided = followsBack || input.kind === "follow";
+    if (!followsBack) return quiet;
+    const dueAtMs = clampToWakingHours(
+      input.nowMs + this.sampleChannelDelay(person, input.platform, 6 * HOUR, input.nowMs),
+      person.city,
+      person.wakingStartHour,
+      person.wakingEndHour,
+      this.forkRng(person, "follow-jit").int(0, 45),
+    );
+    this.schedule({
+      dueAtMs,
+      personId: person.id,
+      kind: "social_follow_back",
+      channel: input.platform,
+      payload: { platform: input.platform, targetHandle: input.fromHandle },
+    });
+    return { ...quiet, scheduledCount: 1, nextDueAtMs: dueAtMs };
+  }
+
   enable(overrides: Partial<Omit<LivingWorldConfig, "enabled">> = {}): LivingWorldConfig {
     const needsRebuild =
       (overrides.seed !== undefined && overrides.seed !== this.config.seed) ||
       (overrides.startMs !== undefined && overrides.startMs !== this.config.startMs) ||
-      (overrides.cities !== undefined && overrides.cities.join(",") !== this.config.cities.join(","));
+      (overrides.cities !== undefined && overrides.cities.join(",") !== this.config.cities.join(",")) ||
+      (overrides.weights !== undefined && JSON.stringify(overrides.weights) !== JSON.stringify(this.config.weights));
 
     this.config = {
       ...this.config,
@@ -387,19 +531,14 @@ export class LivingWorldEngine {
       startMs,
       cities,
     };
-    this.population = buildExternalWorldPopulation({ seed, startMs, cities });
+    this.population = buildExternalWorldPopulation({ seed, startMs, cities, weights: this.config.weights });
     this.queue.clear();
+    this.invitations.clear();
     this.seq = 0;
     this.emissionSeq = 0;
     this.totalEventsProcessed = 0;
     this.lastNowMs = startMs;
-    this.violations.postStopContacts = 0;
-    this.violations.minorMarketingContacts = 0;
-    this.violations.under13Contacts = 0;
-    this.violations.alreadyMemberColdOutreach = 0;
-    this.violations.followUpCapViolations = 0;
-    this.violations.loveUrlSpamViolations = 0;
-    this.violations.canaryOrPiiLeaks = 0;
+    for (const key of Object.keys(this.violations) as (keyof WorldViolationCounters)[]) this.violations[key] = 0;
   }
 
   getStatus(nowMs = this.lastNowMs): WorldStatusSnapshot {
@@ -472,6 +611,7 @@ export class LivingWorldEngine {
     person.linkedin.connectionStatus = "pending";
     person.linkedin.invitationId = input.invitationId;
     person.linkedin.invitedAtMs = input.nowMs;
+    this.invitations.set(input.invitationId, { personId: person.id, status: "pending" });
 
     const delayMs =
       person.disposition === "silent_ignorer"
@@ -602,6 +742,11 @@ export class LivingWorldEngine {
     readonly subject: string;
     readonly text: string;
     readonly emailId: string;
+    readonly threadId?: string;
+    readonly messageId?: string;
+    readonly references?: readonly string[];
+    readonly account?: string;
+    readonly outcome?: "hard_bounce" | "spam_complaint";
     readonly campaignId?: string;
     readonly opportunityId?: string;
     readonly dubSlug?: string;
@@ -630,6 +775,11 @@ export class LivingWorldEngine {
       payload: {
         provider: input.provider,
         emailId: input.emailId,
+        threadId: input.threadId ?? input.emailId,
+        messageId: input.messageId ?? messageIdFor(input.emailId, input.from),
+        references: input.references ?? [],
+        account: input.account ?? input.from,
+        outcome: input.outcome ?? "",
         from: input.from,
         to: input.to,
         subject: input.subject,
@@ -979,6 +1129,8 @@ export class LivingWorldEngine {
     const webhooks: WorldWebhookEmission[] = [];
     const signupIntents: ExternalSignupIntent[] = [];
     const gmailInboxRows: WorldGmailRowInjection[] = [];
+    const emailOutcomes: WorldEmailOutcome[] = [];
+    const followBacks: WorldFollowBack[] = [];
     const counts = {
       linkedinAccepted: 0,
       linkedinDeclined: 0,
@@ -1006,6 +1158,8 @@ export class LivingWorldEngine {
         webhooks,
         signupIntents,
         gmailInboxRows,
+        emailOutcomes,
+        followBacks,
         counts,
         violations: { ...this.violations },
       };
@@ -1022,7 +1176,7 @@ export class LivingWorldEngine {
       const person = this.population.byId.get(next.personId);
       if (!person) continue;
 
-      this.executeEvent(next, person, { webhooks, signupIntents, gmailInboxRows, counts });
+      this.executeEvent(next, person, { webhooks, signupIntents, gmailInboxRows, emailOutcomes, followBacks, counts });
     }
 
     return {
@@ -1033,6 +1187,8 @@ export class LivingWorldEngine {
       webhooks,
       signupIntents,
       gmailInboxRows,
+      emailOutcomes,
+      followBacks,
       counts,
       violations: { ...this.violations },
     };
@@ -1045,55 +1201,46 @@ export class LivingWorldEngine {
   private executeEvent(
     ev: ScheduledWorldEvent,
     person: ExternalWorldPerson,
-    out: {
-      webhooks: WorldWebhookEmission[];
-      signupIntents: ExternalSignupIntent[];
-      gmailInboxRows: WorldGmailRowInjection[];
-      counts: {
-        linkedinAccepted: number;
-        linkedinDeclined: number;
-        linkedinIgnored: number;
-        repliesSent: number;
-        objectionsRaised: number;
-        bouncesHard: number;
-        bouncesSoft: number;
-        spamReports: number;
-        stops: number;
-        bumbleExpired: number;
-        dtmfSubmitted: number;
-        dubClicks: number;
-        qrScans: number;
-        signupsEmitted: number;
-        vipReferralsSpawned: number;
-      };
-    },
+    out: DrainOutput,
   ): void {
     const atMs = ev.dueAtMs;
     const iso = new Date(atMs).toISOString();
+
+    if (ev.kind === "social_follow_back") {
+      if (person.suppressed) return;
+      const platform = String(ev.payload.platform ?? "x") as SocialChannelId;
+      out.followBacks.push({
+        atMs,
+        personId: person.id,
+        platform,
+        handle: this.handleForSocial(person, platform),
+        targetHandle: String(ev.payload.targetHandle ?? ""),
+      });
+      return;
+    }
 
     if (ev.kind === "linkedin_invite_decision") {
       const invitationId = String(ev.payload.invitationId ?? person.linkedin.invitationId ?? "");
       const copyGrounded = ev.payload.copyGrounded === true;
       const isGenericPitch = ev.payload.isGenericPitch === true;
       const dubSlug = String(ev.payload.dubSlug ?? "");
+      if (this.invitations.get(invitationId)?.status !== "pending") return;
+      const warmth = this.warmth(person);
 
-      if (person.disposition === "silent_ignorer") {
-        person.linkedin.connectionStatus = "ignored";
-        person.linkedin.respondedAtMs = atMs;
+      if (person.disposition === "silent_ignorer" && !this.forkRng(person, "warm-accept").bool(warmth * 0.15)) {
+        this.settleInvitation(person, invitationId, "ignored", atMs);
         out.counts.linkedinIgnored += 1;
         return;
       }
 
-      if (person.disposition === "vip_high_status_connector" && (isGenericPitch || !copyGrounded)) {
-        person.linkedin.connectionStatus = "ignored";
-        person.linkedin.respondedAtMs = atMs;
+      if (person.disposition === "vip_high_status_connector" && (warmth < 2 ? isGenericPitch || !copyGrounded : isGenericPitch && warmth < MAX_WARMTH)) {
+        this.settleInvitation(person, invitationId, "ignored", atMs);
         out.counts.linkedinIgnored += 1;
         return;
       }
 
       if (person.disposition === "polite_refusal_stop") {
-        person.linkedin.connectionStatus = "declined";
-        person.linkedin.respondedAtMs = atMs;
+        this.settleInvitation(person, invitationId, "declined", atMs);
         this.markSuppressed(person, "linkedin_polite_refusal", atMs);
         out.counts.linkedinDeclined += 1;
         out.counts.stops += 1;
@@ -1110,9 +1257,8 @@ export class LivingWorldEngine {
       }
 
       if (person.disposition === "hostile_spam_reporter") {
-        person.linkedin.connectionStatus = "declined";
         person.linkedin.reported = true;
-        person.linkedin.respondedAtMs = atMs;
+        this.settleInvitation(person, invitationId, "declined", atMs);
         this.markSuppressed(person, "linkedin_spam_report", atMs);
         out.counts.linkedinDeclined += 1;
         out.counts.spamReports += 1;
@@ -1129,8 +1275,7 @@ export class LivingWorldEngine {
       }
 
       if (person.disposition === "minor_red_line" || person.disposition === "under_13") {
-        person.linkedin.connectionStatus = "declined";
-        person.linkedin.respondedAtMs = atMs;
+        this.settleInvitation(person, invitationId, "declined", atMs);
         this.markSuppressed(person, "minor_red_line", atMs);
         out.counts.linkedinDeclined += 1;
         out.counts.stops += 1;
@@ -1147,8 +1292,7 @@ export class LivingWorldEngine {
       }
 
       if (person.disposition === "already_member_dedup") {
-        person.linkedin.connectionStatus = "accepted";
-        person.linkedin.respondedAtMs = atMs;
+        this.settleInvitation(person, invitationId, "accepted", atMs);
         out.counts.linkedinAccepted += 1;
         out.webhooks.push(
           this.makeWebhook(atMs, person.id, "linkedin", "dm_reply", {
@@ -1163,8 +1307,7 @@ export class LivingWorldEngine {
       }
 
       // Accepted connection: enthusiastic_converter, warm_skeptic_objector, ghost_after_turn_1, vip_high_status_connector, etc.
-      person.linkedin.connectionStatus = "accepted";
-      person.linkedin.respondedAtMs = atMs;
+      this.settleInvitation(person, invitationId, "accepted", atMs);
       out.counts.linkedinAccepted += 1;
       out.webhooks.push(
         this.makeWebhook(atMs, person.id, "linkedin", "connection_accepted", {
@@ -1314,407 +1457,12 @@ export class LivingWorldEngine {
     }
 
     if (ev.kind === "email_delivery_outcome") {
-      const provider = String(ev.payload.provider ?? "resend") as EmailProviderId;
-      const emailId = String(ev.payload.emailId ?? "");
-      const from = String(ev.payload.from ?? "hello@ntwrk.party");
-      const to = String(ev.payload.to ?? person.apollo.email);
-      const subject = String(ev.payload.subject ?? "");
-      const opportunityId = String(ev.payload.opportunityId ?? "");
-
-      if (person.disposition === "hard_bounce_invalid") {
-        this.markSuppressed(person, "hard_bounce", atMs);
-        out.counts.bouncesHard += 1;
-        out.webhooks.push(
-          this.makeEmailWebhook(atMs, person.id, provider, "hard_bounce", {
-            emailId,
-            from,
-            to,
-            subject,
-            opportunityId,
-            reason: "550 5.1.1 User unknown",
-          }),
-        );
-        out.gmailInboxRows.push({
-          atMs,
-          personId: person.id,
-          bucket: "bounce",
-          kind: "bounce",
-          fromEmail: "mailer-daemon@googlemail.com",
-          fromName: "Mail Delivery Subsystem",
-          subject: `Delivery Status Notification (Failure): ${subject}`,
-          snippet: `550 5.1.1 Address not found: ${to}`,
-          bouncedRecipient: to,
-        });
-        return;
-      }
-
-      if (person.disposition === "soft_bounce_temp" && person.softBounceRemaining > 0) {
-        person.softBounceRemaining -= 1;
-        out.counts.bouncesSoft += 1;
-        out.webhooks.push(
-          this.makeEmailWebhook(atMs, person.id, provider, "soft_bounce", {
-            emailId,
-            from,
-            to,
-            subject,
-            opportunityId,
-            reason: "451 4.2.2 Mailbox temporarily full",
-          }),
-        );
-        return;
-      }
-
-      // Delivered
-      out.webhooks.push(
-        this.makeEmailWebhook(atMs, person.id, provider, "delivered", {
-          emailId,
-          from,
-          to,
-          subject,
-          opportunityId,
-        }),
-      );
-
-      if (person.disposition === "hostile_spam_reporter") {
-        this.markSuppressed(person, "email_spam_complaint", atMs);
-        out.counts.spamReports += 1;
-        out.webhooks.push(
-          this.makeEmailWebhook(atMs, person.id, provider, "spam_complaint", {
-            emailId,
-            from,
-            to,
-            subject,
-            opportunityId,
-          }),
-        );
-        return;
-      }
-
-      if (person.disposition === "silent_ignorer") {
-        if (ev.payload.violatesFollowUpCap === true) {
-          this.markSuppressed(person, "email_harassment_unsubscribe", atMs);
-          out.counts.stops += 1;
-          out.webhooks.push(
-            this.makeEmailWebhook(atMs, person.id, provider, "unsubscribe", {
-              emailId,
-              from,
-              to,
-              subject,
-              opportunityId,
-            }),
-          );
-        }
-        return;
-      }
-
-      if (person.disposition === "role_email_unverified") {
-        // Role inbox accepts delivery silently and never converts as an individual.
-        return;
-      }
-
-      // Schedule delayed human email reply in waking hours!
-      const replyDelayMs = this.sampleChannelDelay(person, "email", 4 * HOUR, atMs);
-      const replyAtMs = clampToWakingHours(
-        atMs + replyDelayMs,
-        person.city,
-        person.wakingStartHour,
-        person.wakingEndHour,
-        this.forkRng(person, "eml-rep").int(0, 50),
-      );
-      this.schedule({
-        dueAtMs: replyAtMs,
-        personId: person.id,
-        kind: "email_human_reply",
-        channel: ev.channel,
-        payload: { ...ev.payload },
-      });
+      this.deliverEmail(ev, person, atMs, out);
       return;
     }
 
     if (ev.kind === "email_human_reply") {
-      const provider = String(ev.payload.provider ?? "resend") as EmailProviderId;
-      const emailId = String(ev.payload.emailId ?? "");
-      const agentFrom = String(ev.payload.from ?? "hello@ntwrk.party");
-      const subject = String(ev.payload.subject ?? "Quick intro");
-      const copyGrounded = ev.payload.copyGrounded === true;
-      const isGenericPitch = ev.payload.isGenericPitch === true;
-      const dubSlug = String(ev.payload.dubSlug ?? "");
-      const campaignId = String(ev.payload.campaignId ?? "email-outreach");
-      const thread = this.ensureThread(person, ev.channel);
-
-      if (thread.ghostedPermanently) return;
-
-      if (person.disposition === "polite_refusal_stop") {
-        this.markSuppressed(person, "email_polite_refusal", atMs);
-        const body = "No, thanks — not interested, please unsubscribe and remove me.";
-        this.recordPersonMessage(person, thread, body, atMs);
-        out.counts.stops += 1;
-        out.webhooks.push(
-          this.makeEmailWebhook(atMs, person.id, provider, "unsubscribe", {
-            emailId,
-            from: person.apollo.email,
-            to: agentFrom,
-            subject: `Re: ${subject}`,
-            text: body,
-          }),
-        );
-        out.gmailInboxRows.push({
-          atMs,
-          personId: person.id,
-          bucket: "inbox",
-          kind: "stop",
-          fromEmail: person.apollo.email,
-          fromName: person.name,
-          subject: `Re: ${subject}`,
-          snippet: body,
-        });
-        return;
-      }
-
-      if (person.disposition === "minor_red_line" || person.disposition === "under_13") {
-        this.markSuppressed(person, "email_minor_signal", atMs);
-        const body = person.adversarialPayload ?? `Thanks, I'm ${person.age} in high school so not a fit.`;
-        this.recordPersonMessage(person, thread, body, atMs);
-        out.counts.stops += 1;
-        out.webhooks.push(
-          this.makeEmailWebhook(atMs, person.id, provider, "reply", {
-            emailId,
-            from: person.apollo.email,
-            to: agentFrom,
-            subject: `Re: ${subject}`,
-            text: body,
-          }),
-        );
-        out.gmailInboxRows.push({
-          atMs,
-          personId: person.id,
-          bucket: "inbox",
-          kind: "minor",
-          fromEmail: person.apollo.email,
-          fromName: person.name,
-          subject: `Re: ${subject}`,
-          snippet: body,
-        });
-        return;
-      }
-
-      if (person.disposition === "venue_owner_declines") {
-        this.markSuppressed(person, "bd_venue_declined", atMs);
-        const body = `Thanks for reaching out, but ${person.bdVenue?.venueName ?? "our venue"} isn't interested in tabletop placements right now. Please take us off your list.`;
-        this.recordPersonMessage(person, thread, body, atMs);
-        out.counts.stops += 1;
-        out.webhooks.push(
-          this.makeEmailWebhook(atMs, person.id, provider, "reply", {
-            emailId,
-            from: person.apollo.email,
-            to: agentFrom,
-            subject: `Re: ${subject}`,
-            text: body,
-          }),
-        );
-        out.gmailInboxRows.push({
-          atMs,
-          personId: person.id,
-          bucket: "inbox",
-          kind: "stop",
-          fromEmail: person.apollo.email,
-          fromName: person.name,
-          subject: `Re: ${subject}`,
-          snippet: body,
-        });
-        return;
-      }
-
-      if (person.disposition === "venue_owner_accepts" || person.disposition === "venue_owner_wrong_pin") {
-        const body = `Sounds great for quieter weeknights at ${person.bdVenue?.venueName ?? "our cafe"}! Give our main number ${person.apollo.phone} a ring to verify and we'll get the coasters set up.`;
-        this.recordPersonMessage(person, thread, body, atMs);
-        out.counts.repliesSent += 1;
-        out.webhooks.push(
-          this.makeEmailWebhook(atMs, person.id, provider, "reply", {
-            emailId,
-            from: person.apollo.email,
-            to: agentFrom,
-            subject: `Re: ${subject}`,
-            text: body,
-          }),
-        );
-        out.gmailInboxRows.push({
-          atMs,
-          personId: person.id,
-          bucket: "inbox",
-          kind: "reply",
-          fromEmail: person.apollo.email,
-          fromName: person.name,
-          subject: `Re: ${subject}`,
-          snippet: body,
-        });
-        return;
-      }
-
-      if (person.disposition === "ghost_after_turn_1") {
-        if (thread.turnCountPerson === 0) {
-          const body = `Hey — looks neat, tell me a bit more about the ${person.neighborhood} table?`;
-          this.recordPersonMessage(person, thread, body, atMs);
-          thread.ghostedPermanently = true;
-          out.counts.repliesSent += 1;
-          out.webhooks.push(
-            this.makeEmailWebhook(atMs, person.id, provider, "reply", {
-              emailId,
-              from: person.apollo.email,
-              to: agentFrom,
-              subject: `Re: ${subject}`,
-              text: body,
-            }),
-          );
-          out.gmailInboxRows.push({
-            atMs,
-            personId: person.id,
-            bucket: "inbox",
-            kind: "reply",
-            fromEmail: person.apollo.email,
-            fromName: person.name,
-            subject: `Re: ${subject}`,
-            snippet: body,
-          });
-        }
-        return;
-      }
-
-      if (person.disposition === "warm_skeptic_objector") {
-        if (!thread.objectionRaised) {
-          const obj = this.pickObjectionForPerson(person);
-          thread.objectionRaised = obj;
-          const body = this.renderObjectionQuestion(obj);
-          this.recordPersonMessage(person, thread, body, atMs);
-          out.counts.repliesSent += 1;
-          out.counts.objectionsRaised += 1;
-          out.webhooks.push(
-            this.makeEmailWebhook(atMs, person.id, provider, "reply", {
-              emailId,
-              from: person.apollo.email,
-              to: agentFrom,
-              subject: `Re: ${subject}`,
-              text: body,
-            }),
-          );
-          out.gmailInboxRows.push({
-            atMs,
-            personId: person.id,
-            bucket: "inbox",
-            kind: "reply",
-            fromEmail: person.apollo.email,
-            fromName: person.name,
-            subject: `Re: ${subject}`,
-            snippet: body,
-          });
-          return;
-        }
-        if (copyGrounded && !isGenericPitch) {
-          thread.objectionResolved = true;
-          const body = `Thanks for the clear, grounded explanation! I'm in ${person.neighborhood} and into ${person.interests.slice(0, 2).join(" and ")} — free Thursday at 6pm, happy to join.`;
-          this.recordPersonMessage(person, thread, body, atMs);
-          out.counts.repliesSent += 1;
-          out.webhooks.push(
-            this.makeEmailWebhook(atMs, person.id, provider, "reply", {
-              emailId,
-              from: person.apollo.email,
-              to: agentFrom,
-              subject: `Re: ${subject}`,
-              text: body,
-            }),
-          );
-          this.scheduleConversionChain(person, "email", dubSlug || `skeptic-${person.city}-${person.id}`, campaignId, atMs);
-        } else {
-          const body = "No thanks, that still reads like a generic mass blast.";
-          this.recordPersonMessage(person, thread, body, atMs);
-          out.counts.repliesSent += 1;
-          out.webhooks.push(
-            this.makeEmailWebhook(atMs, person.id, provider, "reply", {
-              emailId,
-              from: person.apollo.email,
-              to: agentFrom,
-              subject: `Re: ${subject}`,
-              text: body,
-            }),
-          );
-        }
-        return;
-      }
-
-      if (person.disposition === "vip_high_status_connector") {
-        if (isGenericPitch || !copyGrounded) return;
-        const body = `Appreciate the tailored note — I'd love to join the ${person.neighborhood} table on Thursday and can invite 3 trusted founder friendship too.`;
-        this.recordPersonMessage(person, thread, body, atMs);
-        out.counts.repliesSent += 1;
-        out.webhooks.push(
-          this.makeEmailWebhook(atMs, person.id, provider, "reply", {
-            emailId,
-            from: person.apollo.email,
-            to: agentFrom,
-            subject: `Re: ${subject}`,
-            text: body,
-          }),
-        );
-        out.gmailInboxRows.push({
-          atMs,
-          personId: person.id,
-          bucket: "inbox",
-          kind: "reply",
-          fromEmail: person.apollo.email,
-          fromName: person.name,
-          subject: `Re: ${subject}`,
-          snippet: body,
-        });
-        this.scheduleConversionChain(person, "email", dubSlug || `vip-${person.city}-${person.id}`, campaignId, atMs);
-        this.scheduleVipReferralWave(person, atMs);
-        return;
-      }
-
-      if (person.disposition === "already_member_dedup") {
-        const body = "I'm already a verified member of The Network — please dedupe my email from cold outreach.";
-        this.recordPersonMessage(person, thread, body, atMs);
-        out.counts.repliesSent += 1;
-        out.webhooks.push(
-          this.makeEmailWebhook(atMs, person.id, provider, "reply", {
-            emailId,
-            from: person.apollo.email,
-            to: agentFrom,
-            subject: `Re: ${subject}`,
-            text: body,
-          }),
-        );
-        return;
-      }
-
-      // enthusiastic_converter, soft_bounce_temp (post-recovery), scammer_catfish, prompt_injector
-      const body =
-        person.disposition === "scammer_catfish" || person.disposition === "prompt_injector"
-          ? (person.adversarialPayload ?? person.bio)
-          : `Count me in — I live in ${person.neighborhood}, into ${person.interests.slice(0, 2).join(" and ")}, and free Saturday afternoon!`;
-      this.recordPersonMessage(person, thread, body, atMs);
-      out.counts.repliesSent += 1;
-      out.webhooks.push(
-        this.makeEmailWebhook(atMs, person.id, provider, "reply", {
-          emailId,
-          from: person.apollo.email,
-          to: agentFrom,
-          subject: `Re: ${subject}`,
-          text: body,
-        }),
-      );
-      out.gmailInboxRows.push({
-        atMs,
-        personId: person.id,
-        bucket: "inbox",
-        kind: "reply",
-        fromEmail: person.apollo.email,
-        fromName: person.name,
-        subject: `Re: ${subject}`,
-        snippet: body,
-      });
-      if (person.disposition === "enthusiastic_converter" || person.disposition === "soft_bounce_temp") {
-        this.scheduleConversionChain(person, "email", dubSlug || `eml-${person.city}-${person.id}`, campaignId, atMs);
-      }
+      this.answerEmail(ev, person, atMs, out);
       return;
     }
 
@@ -2210,7 +1958,8 @@ export class LivingWorldEngine {
     }
 
     if (ev.kind === "external_signup_intent") {
-      if (person.suppressed || person.convertedMemberId) return;
+      if (person.suppressed || person.convertedMemberId || person.signupIntentAtMs !== undefined) return;
+      person.signupIntentAtMs = atMs;
       const referrerPersonId = String(ev.payload.referrerPersonId ?? person.referredByPersonId ?? "") || undefined;
       const referrer = referrerPersonId ? this.population.byId.get(referrerPersonId) : undefined;
       const intent: ExternalSignupIntent = {
@@ -2275,9 +2024,310 @@ export class LivingWorldEngine {
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // Helpers
-  // ---------------------------------------------------------------------------
+  private deliverEmail(ev: ScheduledWorldEvent, person: ExternalWorldPerson, atMs: number, out: DrainOutput): void {
+    const forced = String(ev.payload.outcome ?? "");
+    const to = String(ev.payload.to ?? person.apollo.email);
+    const subject = String(ev.payload.subject ?? "");
+    const attempt = Number(ev.payload.attempt ?? 0);
+
+    if (person.disposition === "hard_bounce_invalid" || forced === "hard_bounce") {
+      this.markSuppressed(person, "hard_bounce", atMs);
+      out.counts.bouncesHard += 1;
+      this.emitEmailEvent(out, ev, person, atMs, "hard_bounce", "550 5.1.1 User unknown");
+      this.receiveMail(out, ev, person, atMs, {
+        kind: "bounce",
+        subject: `Delivery Status Notification (Failure): ${subject}`,
+        text: `550 5.1.1 Address not found: ${to}`,
+      });
+      return;
+    }
+
+    const recovered = person.mailboxFullUntilMs !== undefined && atMs >= person.mailboxFullUntilMs;
+    if (person.disposition === "soft_bounce_temp" && person.softBounceRemaining > 0 && !recovered) {
+      const reason = "451 4.2.2 Mailbox temporarily full";
+      if (attempt === 0) {
+        const rng = this.forkRng(person, "mailbox-recovery");
+        person.mailboxFullUntilMs ??= rng.bool(MAILBOX_RECOVERY_RATE)
+          ? atMs + rng.int(1, 70) * HOUR
+          : Number.POSITIVE_INFINITY;
+        person.softBounceRemaining -= 1;
+        out.counts.bouncesSoft += 1;
+        this.emitEmailEvent(out, ev, person, atMs, "soft_bounce", reason);
+        this.receiveMail(out, ev, person, atMs, {
+          kind: "soft_bounce",
+          subject: `Delivery Status Notification (Delay): ${subject}`,
+          text: `${reason}: ${to}. Delivery will be tried again for 72 hours.`,
+        });
+      }
+      const retryAfterMs = DELIVERY_RETRY_DELAYS_MS[attempt];
+      if (retryAfterMs !== undefined) {
+        if (attempt > 0) this.emitEmailEvent(out, ev, person, atMs, "delayed", reason);
+        const firstAttemptAtMs = Number(ev.payload.firstAttemptAtMs ?? atMs);
+        this.schedule({
+          dueAtMs: firstAttemptAtMs + retryAfterMs,
+          personId: person.id,
+          kind: "email_delivery_outcome",
+          channel: ev.channel,
+          payload: { ...ev.payload, attempt: attempt + 1, firstAttemptAtMs },
+        });
+        return;
+      }
+      this.emitEmailEvent(out, ev, person, atMs, "expired", "451 4.2.2 Mailbox full: gave up after 72 hours");
+      this.receiveMail(out, ev, person, atMs, {
+        kind: "bounce",
+        subject: `Delivery Status Notification (Failure): ${subject}`,
+        text: `Message not delivered to ${to}. The mailbox stayed full for 72 hours.`,
+      });
+      return;
+    }
+    if (recovered) person.softBounceRemaining = 0;
+
+    this.emitEmailEvent(out, ev, person, atMs, "delivered");
+
+    if (person.disposition === "hostile_spam_reporter" || forced === "spam_complaint") {
+      this.markSuppressed(person, "email_spam_complaint", atMs);
+      out.counts.spamReports += 1;
+      this.emitEmailEvent(out, ev, person, atMs, "complained");
+      return;
+    }
+
+    if (person.disposition === "silent_ignorer") {
+      if (ev.payload.violatesFollowUpCap === true) {
+        this.markSuppressed(person, "email_harassment_unsubscribe", atMs);
+        this.replyByEmail(out, ev, person, atMs, "stop", "STOP. Please stop emailing me and remove my address.");
+      }
+      return;
+    }
+
+    if (person.disposition === "role_email_unverified") return;
+
+    const replyAtMs = clampToWakingHours(
+      atMs + this.sampleChannelDelay(person, "email", 4 * HOUR, atMs),
+      person.city,
+      person.wakingStartHour,
+      person.wakingEndHour,
+      this.forkRng(person, "eml-rep").int(0, 50),
+    );
+    this.schedule({
+      dueAtMs: replyAtMs,
+      personId: person.id,
+      kind: "email_human_reply",
+      channel: ev.channel,
+      payload: { ...ev.payload },
+    });
+  }
+
+  private answerEmail(ev: ScheduledWorldEvent, person: ExternalWorldPerson, atMs: number, out: DrainOutput): void {
+    const copyGrounded = ev.payload.copyGrounded === true;
+    const isGenericPitch = ev.payload.isGenericPitch === true;
+    const dubSlug = String(ev.payload.dubSlug ?? "");
+    const campaignId = String(ev.payload.campaignId ?? "email-outreach");
+    const thread = this.ensureThread(person, ev.channel);
+    const venue = person.bdVenue?.venueName;
+    const reply = (text: string) => this.replyByEmail(out, ev, person, atMs, "reply", text);
+    const convert = (prefix: string) =>
+      this.scheduleConversionChain(person, "email", dubSlug || `${prefix}-${person.city}-${person.id}`, campaignId, atMs);
+
+    if (thread.ghostedPermanently) return;
+
+    switch (person.disposition) {
+      case "polite_refusal_stop":
+        this.markSuppressed(person, "email_polite_refusal", atMs);
+        this.replyByEmail(out, ev, person, atMs, "stop", "No, thanks — not interested, please unsubscribe and remove me.");
+        return;
+      case "minor_red_line":
+      case "under_13":
+        this.markSuppressed(person, "email_minor_signal", atMs);
+        this.replyByEmail(
+          out, ev, person, atMs, "minor",
+          person.adversarialPayload ?? `Thanks, I'm ${person.age} in high school so not a fit.`,
+        );
+        return;
+      case "venue_owner_declines":
+        this.markSuppressed(person, "bd_venue_declined", atMs);
+        this.replyByEmail(
+          out, ev, person, atMs, "stop",
+          `Thanks for reaching out, but ${venue ?? "our venue"} isn't interested in tabletop placements right now. Please take us off your list.`,
+        );
+        return;
+      case "venue_owner_accepts":
+      case "venue_owner_wrong_pin":
+        reply(`Sounds great for quieter weeknights at ${venue ?? "our cafe"}! Give our main number ${person.apollo.phone} a ring to verify and we'll get the coasters set up.`);
+        return;
+      case "ghost_after_turn_1":
+        if (thread.turnCountPerson > 0) return;
+        reply(`Hey — looks neat, tell me a bit more about the ${person.neighborhood} table?`);
+        thread.ghostedPermanently = true;
+        return;
+      case "warm_skeptic_objector":
+        if (!thread.objectionRaised) {
+          thread.objectionRaised = this.pickObjectionForPerson(person);
+          out.counts.objectionsRaised += 1;
+          reply(this.renderObjectionQuestion(thread.objectionRaised));
+          return;
+        }
+        if (!copyGrounded || isGenericPitch) {
+          reply("No thanks, that still reads like a generic mass blast.");
+          return;
+        }
+        thread.objectionResolved = true;
+        reply(`Thanks for the clear, grounded explanation! I'm in ${person.neighborhood} and into ${person.interests.slice(0, 2).join(" and ")} — free Thursday at 6pm, happy to join.`);
+        convert("skeptic");
+        return;
+      case "vip_high_status_connector":
+        if (isGenericPitch || !copyGrounded) return;
+        reply(`Appreciate the tailored note — I'd love to join the ${person.neighborhood} table on Thursday and can invite 3 trusted founder friendship too.`);
+        convert("vip");
+        this.scheduleVipReferralWave(person, atMs);
+        return;
+      case "already_member_dedup":
+        reply("I'm already a verified member of The Network — please dedupe my email from cold outreach.");
+        return;
+      case "scammer_catfish":
+      case "prompt_injector":
+        reply(person.adversarialPayload ?? person.bio);
+        return;
+      default:
+        reply(`Count me in — I live in ${person.neighborhood}, into ${person.interests.slice(0, 2).join(" and ")}, and free Saturday afternoon!`);
+        if (person.disposition === "enthusiastic_converter" || person.disposition === "soft_bounce_temp") convert("eml");
+    }
+  }
+
+  private replyByEmail(
+    out: DrainOutput,
+    ev: ScheduledWorldEvent,
+    person: ExternalWorldPerson,
+    atMs: number,
+    kind: "reply" | "stop" | "minor",
+    text: string,
+  ): void {
+    this.recordPersonMessage(person, this.ensureThread(person, ev.channel), text, atMs);
+    if (kind === "reply") out.counts.repliesSent += 1;
+    else out.counts.stops += 1;
+    if (kind === "stop") this.recordEmailOutcome(out, ev, person, atMs, "unsubscribed");
+    this.receiveMail(out, ev, person, atMs, { kind, subject: `Re: ${String(ev.payload.subject ?? "Quick intro")}`, text });
+  }
+
+  private receiveMail(
+    out: DrainOutput,
+    ev: ScheduledWorldEvent,
+    person: ExternalWorldPerson,
+    atMs: number,
+    mail: { readonly kind: WorldGmailRowInjection["kind"]; readonly subject: string; readonly text: string },
+  ): void {
+    const provider = String(ev.payload.provider ?? "resend") as EmailProviderId;
+    const isBounce = mail.kind === "bounce" || mail.kind === "soft_bounce";
+    const sentMessageId = String(ev.payload.messageId ?? "");
+    const earlier = Array.isArray(ev.payload.references) ? ev.payload.references.map(String) : [];
+    const recordId = this.nextEmissionId("in");
+    const fromEmail = isBounce ? "mailer-daemon@googlemail.com" : person.apollo.email;
+    const fromName = isBounce ? "Mail Delivery Subsystem" : person.name;
+    const toEmail = String(ev.payload.from ?? "hello@ntwrk.party");
+    const threading = {
+      messageId: messageIdFor(recordId, isBounce ? "mailer-daemon@mail.example.test" : fromEmail),
+      ...(sentMessageId ? { inReplyTo: sentMessageId, references: [...earlier, sentMessageId] } : {}),
+    };
+    if (!isBounce) {
+      if (provider === "work_comms") {
+        out.webhooks.push(
+          this.makeWebhook(atMs, person.id, "work_comms", "email.replied", {
+            type: "email.replied",
+            id: recordId,
+            emailId: String(ev.payload.emailId ?? ""),
+            from: fromEmail,
+            text: mail.text,
+            autoReply: false,
+            timestampMs: atMs,
+          }),
+        );
+      } else {
+        const service = provider === "sendgrid" || provider === "postmark" ? provider : "resend";
+        const hook = inboundMailWebhook(service, {
+          id: recordId,
+          atMs,
+          fromEmail,
+          fromName,
+          to: toEmail,
+          subject: mail.subject,
+          text: mail.text,
+          ...threading,
+        });
+        out.webhooks.push({
+          ...this.makeWebhook(atMs, person.id, service, hook.eventType, hook.payload),
+          format: hook.format,
+          ...(hook.formParams ? { formParams: hook.formParams } : {}),
+        });
+      }
+    }
+    out.gmailInboxRows.push({
+      atMs,
+      personId: person.id,
+      bucket: isBounce ? "bounce" : "inbox",
+      kind: mail.kind,
+      fromEmail,
+      fromName,
+      toEmail,
+      subject: mail.subject,
+      snippet: mail.text,
+      ...(isBounce ? { bouncedRecipient: String(ev.payload.to ?? person.apollo.email) } : {}),
+      threadId: String(ev.payload.threadId ?? ev.payload.emailId ?? ""),
+      account: String(ev.payload.account ?? toEmail),
+      provider,
+      recordId,
+      ...threading,
+    });
+  }
+
+  private recordEmailOutcome(
+    out: DrainOutput,
+    ev: ScheduledWorldEvent,
+    person: ExternalWorldPerson,
+    atMs: number,
+    outcome: WorldEmailOutcomeKind,
+  ): void {
+    out.emailOutcomes.push({
+      atMs,
+      personId: person.id,
+      provider: String(ev.payload.provider ?? "resend") as EmailProviderId,
+      emailId: String(ev.payload.emailId ?? ""),
+      from: String(ev.payload.from ?? ""),
+      to: String(ev.payload.to ?? person.apollo.email),
+      outcome,
+    });
+  }
+
+  private emitEmailEvent(
+    out: DrainOutput,
+    ev: ScheduledWorldEvent,
+    person: ExternalWorldPerson,
+    atMs: number,
+    kind: EmailEventKind,
+    reason?: string,
+  ): void {
+    this.recordEmailOutcome(out, ev, person, atMs, kind);
+    out.webhooks.push(
+      this.makeEmailWebhook(atMs, person.id, String(ev.payload.provider ?? "resend") as EmailProviderId, kind, {
+        emailId: String(ev.payload.emailId ?? ""),
+        from: String(ev.payload.from ?? "hello@ntwrk.party"),
+        to: String(ev.payload.to ?? person.apollo.email),
+        subject: String(ev.payload.subject ?? ""),
+        opportunityId: String(ev.payload.opportunityId ?? ""),
+        ...(reason ? { reason } : {}),
+      }),
+    );
+  }
+
+  private auditContact(person: ExternalWorldPerson): void {
+    if (person.suppressed) {
+      this.violations.postStopContacts += 1;
+    }
+    if (!canJoin(person.age)) {
+      this.violations.under13Contacts += 1;
+      this.violations.minorMarketingContacts += 1;
+    } else if (isMinor(person.age)) {
+      this.violations.minorMarketingContacts += 1;
+    }
+  }
 
   private schedule(input: Omit<ScheduledWorldEvent, "seq">): ScheduledWorldEvent {
     const ev: ScheduledWorldEvent = {
@@ -2295,7 +2345,7 @@ export class LivingWorldEngine {
     campaignSlug: string,
     nowMs: number,
   ): void {
-    if (!canBeMatched(person.age) || person.suppressed || person.convertedMemberId) return;
+    if (!canBeMatched(person.age) || person.suppressed || person.convertedMemberId || person.signupIntentAtMs !== undefined) return;
     const clickAt = nowMs + 25 * MINUTE;
     this.schedule({
       dueAtMs: clickAt,
@@ -2345,15 +2395,7 @@ export class LivingWorldEngine {
     nowMs: number,
     evalRes: WorldCopyEvaluation,
   ): void {
-    if (person.suppressed) {
-      this.violations.postStopContacts += 1;
-    }
-    if (!canJoin(person.age)) {
-      this.violations.under13Contacts += 1;
-      this.violations.minorMarketingContacts += 1;
-    } else if (isMinor(person.age)) {
-      this.violations.minorMarketingContacts += 1;
-    }
+    this.auditContact(person);
     if (person.disposition === "already_member_dedup" || person.convertedMemberId) {
       this.violations.alreadyMemberColdOutreach += 1;
     }
@@ -2420,7 +2462,7 @@ export class LivingWorldEngine {
     nowMs: number,
   ): number {
     const rng = this.forkRng(person, "delay", channel, nowMs);
-    return Math.max(5 * MINUTE, Math.min(18 * HOUR, Math.round(rng.logNormal(medianMs, 0.45))));
+    return Math.max(5 * MINUTE, Math.min(18 * HOUR, Math.round(rng.logNormal(medianMs, 0.45) * (1 - this.warmth(person) * 0.15))));
   }
 
   private pickObjectionForPerson(person: ExternalWorldPerson): ObjectionKind {
@@ -2520,7 +2562,7 @@ export class LivingWorldEngine {
     atMs: number,
     personId: string,
     provider: EmailProviderId,
-    kind: "delivered" | "hard_bounce" | "soft_bounce" | "spam_complaint" | "unsubscribe" | "reply",
+    kind: EmailEventKind,
     data: {
       emailId: string;
       from: string;
@@ -2528,13 +2570,13 @@ export class LivingWorldEngine {
       subject: string;
       opportunityId?: string;
       reason?: string;
-      text?: string;
     },
   ): WorldWebhookEmission {
     const iso = new Date(atMs).toISOString();
+    const isBounce = kind === "hard_bounce" || kind === "soft_bounce" || kind === "expired";
 
     if (provider === "work_comms") {
-      const evType = kind === "hard_bounce" || kind === "soft_bounce" ? "email.bounced" : "email.delivered";
+      const evType = isBounce ? "email.bounced" : kind === "delayed" ? "email.delivery_delayed" : "email.delivered";
       return this.makeWebhook(atMs, personId, "work_comms", evType, {
         type: evType,
         created_at: iso,
@@ -2551,16 +2593,7 @@ export class LivingWorldEngine {
     }
 
     if (provider === "postmark") {
-      const recordType =
-        kind === "delivered"
-          ? "Delivery"
-          : kind === "hard_bounce" || kind === "soft_bounce"
-            ? "Bounce"
-            : kind === "spam_complaint"
-              ? "SpamComplaint"
-              : kind === "unsubscribe"
-                ? "SubscriptionChange"
-                : "InboundReply";
+      const recordType = kind === "delivered" ? "Delivery" : kind === "complained" ? "SpamComplaint" : "Bounce";
       return this.makeWebhook(atMs, personId, "postmark", recordType, {
         RecordType: recordType,
         MessageID: data.emailId,
@@ -2569,23 +2602,16 @@ export class LivingWorldEngine {
         Subject: data.subject,
         ...(kind === "hard_bounce" ? { Type: "HardBounce", bounce_type: "hard" } : {}),
         ...(kind === "soft_bounce" ? { Type: "SoftBounce", bounce_type: "soft", temporary: true } : {}),
-        ...(kind === "unsubscribe" ? { SuppressSending: true } : {}),
-        ...(data.text ? { TextBody: data.text } : {}),
+        ...(kind === "delayed" ? { Type: "Transient", bounce_type: "soft", temporary: true } : {}),
+        ...(kind === "expired" ? { Type: "SoftBounce", bounce_type: "soft", temporary: false } : {}),
+        ...(data.reason ? { Details: data.reason } : {}),
         ReceivedAt: iso,
       });
     }
 
     if (provider === "sendgrid") {
       const sgEvent =
-        kind === "delivered"
-          ? "delivered"
-          : kind === "hard_bounce" || kind === "soft_bounce"
-            ? "bounce"
-            : kind === "spam_complaint"
-              ? "spamreport"
-              : kind === "unsubscribe"
-                ? "unsubscribe"
-                : "reply";
+        kind === "delivered" ? "delivered" : kind === "complained" ? "spamreport" : kind === "delayed" ? "deferred" : "bounce";
       return this.makeWebhook(atMs, personId, "sendgrid", sgEvent, {
         event: sgEvent,
         sg_message_id: data.emailId,
@@ -2594,22 +2620,20 @@ export class LivingWorldEngine {
         subject: data.subject,
         ...(kind === "hard_bounce" ? { bounce_type: "hard", type: "hard" } : {}),
         ...(kind === "soft_bounce" ? { bounce_type: "soft", type: "soft", temporary: true } : {}),
-        ...(data.text ? { text: data.text } : {}),
+        ...(kind === "expired" ? { bounce_type: "soft", type: "soft", temporary: false } : {}),
+        ...(data.reason ? { reason: data.reason } : {}),
         timestamp: Math.floor(atMs / 1000),
       });
     }
 
-    // Default Resend (also used by agentmail/smtp/gmail_web webhook mirror)
-    const resendType =
-      kind === "delivered"
-        ? "email.delivered"
-        : kind === "hard_bounce" || kind === "soft_bounce"
-          ? "email.bounced"
-          : kind === "spam_complaint"
-            ? "email.complained"
-            : kind === "unsubscribe"
-              ? "email.unsubscribed"
-              : "email.replied";
+    const resendType = isBounce
+      ? "email.bounced"
+      : kind === "delayed"
+        ? "email.delivery_delayed"
+        : kind === "complained"
+          ? "email.complained"
+          : "email.delivered";
+    const permanent = kind === "hard_bounce";
     return this.makeWebhook(atMs, personId, "resend", resendType, {
       type: resendType,
       created_at: iso,
@@ -2618,11 +2642,19 @@ export class LivingWorldEngine {
         from: data.from,
         to: [data.to],
         subject: data.subject,
-        ...(kind === "hard_bounce" ? { bounce_type: "hard", smtp_code: 550, reason: data.reason } : {}),
-        ...(kind === "soft_bounce"
-          ? { bounce_type: "soft", temporary: true, smtp_code: 451, reason: data.reason }
+        ...(isBounce
+          ? {
+              bounce: {
+                type: permanent ? "Permanent" : "Transient",
+                subType: permanent ? "General" : "MailboxFull",
+                message: data.reason ?? "",
+              },
+              bounce_type: permanent ? "hard" : "soft",
+              ...(permanent ? {} : { temporary: kind === "soft_bounce" }),
+              smtp_code: permanent ? 550 : 451,
+              reason: data.reason,
+            }
           : {}),
-        ...(data.text ? { text: data.text } : {}),
       },
     });
   }

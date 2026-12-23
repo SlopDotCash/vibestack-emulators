@@ -12,6 +12,9 @@ import { xApi, xNotFound, xTooMany, xUnauthorized, type RetainXText, type XHooks
 import { xFields } from "./x-media.vibe";
 import { xBytesBase64, xMultipart } from "./x-media.host.ts";
 import { GraphError, graphError, graphRoute, instagramInbox, invalidParameter, unsupported } from "./community-emulator.vibe";
+import { xPeople } from "./social-emulator.people.vibe";
+import { createMarket, type Market } from "../../world/market.vibe";
+import { defaultScenario } from "../../world/scenario.vibe";
 
 const digest = S.String.check(S.isPattern(/^[a-f0-9]{64}$/));
 const uploadProof = S.Struct({
@@ -26,6 +29,7 @@ const uploadScenario = S.Literals(["pending","processed-pending","uploaded-publi
 type Proof = typeof uploadProof.Type;
 type State = StoredState & {
   x:ReturnType<typeof xApi>; inbox:ReturnType<typeof instagramInbox>; measured:Set<string>; downloaded:Set<string>; proofs:Map<string,Proof>; scenario:typeof uploadScenario.Type;
+  people:ReturnType<typeof xPeople>;
 };
 type Upload = StoredState["uploads"] extends Map<string, infer T> ? T : never;
 
@@ -33,7 +37,7 @@ error BadRequest
 
 const inconsistent = () => new SocialRefused({message:"Invalid social rehearsal state"});
 
-effect function restore(sequence:number, seed:unknown, reels:unknown, x:unknown, scenario:unknown, retainXText?:RetainXText) {
+effect function restore(sequence:number, seed:unknown, reels:unknown, x:unknown, scenario:unknown, market:Market, retainXText?:RetainXText) {
   let snapshot = seed;
   const proofs = new Map<string,Proof>();
   if (seed && typeof seed === "object" && "uploadProofs" in seed) {
@@ -53,13 +57,13 @@ effect function restore(sequence:number, seed:unknown, reels:unknown, x:unknown,
       state.posts.has(upload.id) !== !!proof.publishedAt) throw inconsistent();
   }
   const api = xApi({impression_count:counts.views,like_count:counts.likes,reply_count:counts.comments,retweet_count:counts.shares,
-    quote_count:0,bookmark_count:0},undefined,retainXText);
+    quote_count:0,bookmark_count:0},market.now(),retainXText,market.now);
   const jobs = state.xVideos.history();
   for (const [id,channel] of state.posts) if (channel === "x") {
     const job = jobs.find(item => item.postId === id);
     api.adopt(id,job ? "13_"+job.id : undefined);
   }
-  const restored:State = {...state,proofs,x:api,inbox:instagramInbox(),measured:new Set<string>(),downloaded:new Set<string>(),scenario:try decode(uploadScenario,scenario)};
+  const restored:State = {...state,proofs,x:api,inbox:instagramInbox(market.now),people:xPeople(market),measured:new Set<string>(),downloaded:new Set<string>(),scenario:try decode(uploadScenario,scenario)};
   return restored;
 }
 
@@ -760,9 +764,17 @@ effect function handle(state: State, origin: string, req: IncomingMessage, res: 
     if (quota?.limited) return json(res, xTooMany, 429);
   }
   const x = effect (input?: unknown) => {
-    const result = (try Effect.try({ try: () => state.x.route(req.method ?? "", url, input, xHooks(state)), catch: cause => cause instanceof ApiError ? cause : new BadRequest() })) ??
+    const { mint, posted } = xHooks(state);
+    const answered = try Effect.try({ try: () => state.people.serve(req.method ?? "", url, input, { owner: socialExamples.x.accountId, mint, posted }), catch: () => new BadRequest() });
+    if (answered === "lost") {
+      res.destroy();
+      return true;
+    }
+    const result = answered ?? (try Effect.try({ try: () => state.x.route(req.method ?? "", url, input, xHooks(state)), catch: cause => cause instanceof ApiError ? cause : new BadRequest() })) ??
       (url.pathname.startsWith("/2/") ? { status: 404, body: xNotFound } : undefined);
-    if (result) json(res, result.body, result.status);
+    const every = (query: URL) => state.x.route("GET", query, undefined, xHooks(state))?.body ?? {};
+    const body = result && !answered && req.method === "GET" ? state.people.join(url, result.body, socialExamples.x.accountId, every) : result?.body;
+    if (body) json(res, body, result?.status);
     return !!result;
   };
   const videoJob = (id: string | null) => state.xVideos.history().some(job => job.id === id);
@@ -835,9 +847,9 @@ effect function handle(state: State, origin: string, req: IncomingMessage, res: 
 
 export async function startSocialEmulator(
   port = 0, sequence = 100000, seed?:unknown, reelScenario:unknown = "success", xScenario:unknown = "success", scenario:unknown = "pending",
-  retainXText?:RetainXText,
+  retainXText?:RetainXText, market: Market = createMarket(defaultScenario),
 ) {
-  const state = await runPromise(restore(sequence,seed,reelScenario,xScenario,scenario,retainXText));
+  const state = await runPromise(restore(sequence,seed,reelScenario,xScenario,scenario,market,retainXText));
   let origin = "";
   const instance = randomText(16, "hex");
   const server = httpServer({ requestTimeout: 10000, headersTimeout: 5000 }, (req, res) => {
@@ -853,5 +865,5 @@ export async function startSocialEmulator(
   const close = () => shut(server);
   const snapshot = () => ({...socialSnapshot(state),
     ...(state.proofs.size ? {uploadProofs:structuredClone([...state.proofs.values()])} : {})});
-  return { origin, close, reels: () => state.reels.history(), xVideos: () => state.xVideos.history(), snapshot };
+  return { origin, market, close, reels: () => state.reels.history(), xVideos: () => state.xVideos.history(), snapshot };
 }

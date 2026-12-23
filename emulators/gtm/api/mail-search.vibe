@@ -1,0 +1,60 @@
+// spec/index.md, "Story: Rehearse a market"
+import { dayMs, hourMs } from "../../world/scenario.vibe";
+
+export type SearchRow = {
+  readonly labelIds: readonly string[]; readonly atMs: number; readonly text: string; readonly header: (name: string) => string;
+};
+type Test = (row: SearchRow) => boolean;
+
+const folders: Readonly<Record<string, string>> = { inbox: "INBOX", sent: "SENT", draft: "DRAFT", drafts: "DRAFT", unread: "UNREAD" };
+const spans: Readonly<Record<string, number>> = { h: hourMs, d: dayMs, m: 30 * dayMs, y: 365 * dayMs };
+const pacificMidnight = 8 * hourMs;
+const has = (value: string, part: string) => value.toLowerCase().includes(part);
+
+function moment(value: string) {
+  if (/^\d{9,10}$/.test(value)) return Number(value) * 1000;
+  const [, year, month, day] = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/.exec(value) ?? [];
+  return year ? Date.UTC(Number(year), Number(month) - 1, Number(day)) + pacificMidnight : undefined;
+}
+
+function span(value: string) {
+  const [, count, unit] = /^(\d{1,4})([hdmy])$/.exec(value) ?? [];
+  return count ? Number(count) * spans[unit] : undefined;
+}
+
+function term(name: string, value: string, nowMs: number): Test | undefined {
+  if (!value) return;
+  switch (name) {
+    case "": return row => has([row.text, ...["subject", "from", "to"].map(row.header)].join("\n"), value);
+    case "from": case "to": case "subject": return row => has(row.header(name), value);
+    case "rfc822msgid": return row => row.header("message-id").replace(/^<|>$/g, "").toLowerCase() === value.replace(/^<|>$/g, "");
+    case "in": case "label":
+      if (name === "in" && value === "anywhere") return () => true;
+      return Object.hasOwn(folders, value) ? row => row.labelIds.includes(folders[value]) : undefined;
+    case "is":
+      if (value === "unread") return row => row.labelIds.includes("UNREAD");
+      return value === "read" ? row => !row.labelIds.includes("UNREAD") : undefined;
+    case "newer_than": case "older_than": {
+      const age = span(value);
+      if (age === undefined) return;
+      return name === "newer_than" ? row => row.atMs > nowMs - age : row => row.atMs <= nowMs - age;
+    }
+    case "after": case "before": {
+      const atMs = moment(value);
+      if (atMs === undefined) return;
+      return name === "after" ? row => row.atMs >= atMs : row => row.atMs < atMs;
+    }
+    default: return;
+  }
+}
+
+export function searchMail(query: string, nowMs: number): Test | undefined {
+  const tests: Test[] = [];
+  for (const [, minus, name = "", quoted, bare = ""] of query.matchAll(/(-?)(?:([a-z_0-9]+):)?(?:"([^"]*)"|(\S+))/giu)) {
+    if (!name && quoted === undefined && /^(?:OR|AND|[({].*|.*[)}])$/u.test(bare)) return;
+    const test = term(name.toLowerCase(), (quoted ?? bare).toLowerCase(), nowMs);
+    if (!test) return;
+    tests.push(minus ? row => !test(row) : test);
+  }
+  return row => tests.every(test => test(row));
+}

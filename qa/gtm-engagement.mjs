@@ -51,4 +51,12 @@ export async function engagement(call) {
   }
   await call(path + "/" + "f".repeat(64), { headers, status: 404 });
   await submit({ ...follow, product: "other", key: "f".repeat(64) }, 201);
+  const invite = { product: "market", account: "seller", profile: "@studio", channel: "linkedin", kind: "connect", target: "https://www.linkedin.com/in/fixture-avery" };
+  const [first, again, stranger] = ["4", "5", "6"].map(key => key.repeat(64));
+  await submit({ ...invite, key: first }, 201);
+  assert.match((await submit({ ...invite, key: again }, 409)).error, /already pending/);
+  await call(path + "/" + again, { headers, status: 404 });
+  await submit({ ...invite, key: stranger, target: "https://www.linkedin.com/in/nobody-here" }, 201);
+  await call("/accounts/seller/notifications", { status: 401 });
+  assert.deepEqual(await call("/accounts/seller/notifications", { headers }), { items: [] });
 }

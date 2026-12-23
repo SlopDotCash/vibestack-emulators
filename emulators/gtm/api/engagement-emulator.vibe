@@ -1,8 +1,11 @@
 // spec/index.md, "Story: Enter a simulation"
+// spec/index.md, "Story: Rehearse a market"
 import { Schema as S } from "effect";
 import { sendJson } from "vibestack/emulate";
 import { createFixtureServer } from "../../data/fixture-server.vibe";
 import { fingerprint } from "./shared.vibe";
+import { createMarket, type Market, type Receipt, type Refusal } from "../../world/market.vibe";
+import { defaultScenario, type Channel, type InboxMessage } from "../../world/scenario.vibe";
 
 const id = S.String.check(S.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/));
 const reference = S.NonEmptyString.check(S.isMaxLength(320), S.isPattern(/^[^\s\p{Cc}\p{Cf}]+$/u));
@@ -16,6 +19,7 @@ const interaction = S.Struct({
 });
 type Interaction = typeof interaction.Type;
 type Entry = { key: string; receipt: string; interaction: Interaction };
+type State = { entries: Entry[]; threads: Map<string, string>; run: number };
 const decode = S.decodeUnknownOption(interaction, { onExcessProperty: "error" });
 
 function https(value: string) {
@@ -43,11 +47,42 @@ function duplicate(a: Interaction, b: Interaction) {
   return a.key === b.key || (a.product === b.product && a.channel === b.channel && a.kind === b.kind && subject(a) === subject(b));
 }
 
-export async function startEngagementEmulator(port = 0) {
+export function personAt(market: Market, channel: Channel, ref: string) {
+  for (const name of [ref, ...URL.parse(ref)?.pathname.split("/").filter(Boolean) ?? []]) {
+    const person = market.person(name, channel);
+    if (person) return person;
+  }
+}
+
+export function sentAs(market: Market, account: string, receipt: Receipt | undefined): { threadId: string; messageId: string } | undefined {
+  return receipt?.accepted ? receipt : receipt?.reason === "lost-receipt" ? market.sent(account).at(-1) : undefined;
+}
+
+export const refusals: Record<Refusal, readonly [status: number, why: string]> = {
+  "provider-down": [503, "The provider is unavailable"], "session-expired": [401, "Session expired"], throttle: [429, "Too many requests"],
+  "lost-receipt": [504, "No acknowledgement"], unsupported: [422, "This channel has no such action"], invalid: [422, "Invalid recipient"],
+  past: [422, "The time has passed"], "unknown-recipient": [404, "No such profile"], "unknown-thread": [404, "No such conversation"],
+  "not-connected": [403, "Connect before sending a message"], "already-connected": [409, "Already connected"], "already-following": [409, "Already following"],
+  "invitation-pending": [409, "An invitation is already pending"], "invite-cap": [429, "The weekly invitation limit is reached"],
+  cooldown: [422, "Wait before inviting this person again"], "nothing-to-cancel": [409, "Nothing to cancel"], suppressed: [403, "Recipient unsubscribed"],
+};
+const deeds = { follow: "follow", connect: "invite", like: "like", comment: "comment" } as const;
+const notices: Partial<Record<InboxMessage["kind"], string>> = { accept: "invitation_accepted", "follow-back": "new_follower", reply: "reply", stop: "reply" };
+
+function notifications(market: Market, { entries, threads }: State, account: string) {
+  const own = new Map(entries.filter(entry => entry.interaction.account === account).map(entry => [threads.get(entry.key) ?? "", entry.key] as const));
+  return market.inbox(account).flatMap(({ id, channel, threadId, from, text, atMs, kind }) => {
+    const [type, interaction] = [notices[kind], own.get(threadId)];
+    return type && interaction ? [{ id, channel, type, from, text, created_at: new Date(atMs).toISOString(), interaction }] : [];
+  });
+}
+
+export async function startEngagementEmulator(port = 0, market: Market = createMarket(defaultScenario)) {
   if (port !== 0 && (!Number.isSafeInteger(port) || port < 1024 || port > 65535)) throw new Error("Invalid engagement emulator port");
-  const server = await createFixtureServer<{ entries: Entry[] }>({
+  const server = await createFixtureServer<State>({
     options: { host: "127.0.0.1", port, maxBodyBytes: 8192, maxRequestLog: 1 },
-    createInitial: () => ({ entries: [] }),
+    createInitial: () => ({ entries: [], threads: new Map(), run: market.runs() }),
+    serializeState: ({ entries }) => ({ entries }),
     scopeRequest(req) {
       if (req.headers.origin !== undefined || req.headers.cookie !== undefined ||
         req.headers.host !== "127.0.0.1:" + String(req.socket.localPort)) return false;
@@ -58,7 +93,11 @@ export async function startEngagementEmulator(port = 0) {
       if (req.method === "GET" && req.pathname === "/health") return sendJson(res, 200, { service: "engagement" });
       if (req.url.search) return sendJson(res, 400, { error: "Invalid local request" });
       if (req.headers.authorization !== "Bearer engagement-fixture") return sendJson(res, 401, { error: "Use the fixture account" });
-      const { entries } = ctx.getState();
+      if (ctx.getState().run !== market.runs()) ctx.setState({ entries: [], threads: new Map(), run: market.runs() });
+      const state = ctx.getState();
+      const { entries, threads } = state;
+      const reader = /^\/accounts\/([a-zA-Z0-9][\w.-]{0,99})\/notifications$/.exec(req.pathname);
+      if (reader && req.method === "GET") return sendJson(res, 200, { items: notifications(market, state, reader[1]) });
       const lookup = /^\/interactions\/([a-f0-9]{64})$/.exec(req.pathname);
       if (lookup && req.method === "GET") {
         const entry = entries.find(item => item.key === lookup[1]);
@@ -70,12 +109,24 @@ export async function startEngagementEmulator(port = 0) {
       const parsed = decode(req.body);
       if (parsed._tag !== "Some" || !valid(parsed.value)) return sendJson(res, 422, { error: "Invalid interaction" });
       const row = parsed.value;
-      if (entries.some(entry => duplicate(entry.interaction, row))) return sendJson(res, 409, { error: "Interaction already exists" });
+      const person = personAt(market, row.channel, row.target);
+      const again = entries.filter(entry => duplicate(entry.interaction, row));
+      const invites = !!person && row.kind === "connect" && again.every(({ key, interaction }) => key !== row.key && interaction.account === row.account);
+      if (again.length && !invites) return sendJson(res, 409, { error: "Interaction already exists" });
       if (entries.length >= 1000) return sendJson(res, 429, { error: "Reset the test service" });
+      const touched = person && market.touch({ channel: row.channel, kind: deeds[row.kind], account: row.account, to: person.id, text: row.body });
+      const lost = touched?.accepted === false && touched.reason === "lost-receipt";
+      if (touched?.accepted === false && !lost) {
+        const [status, error] = refusals[touched.reason];
+        return sendJson(res, status, { error });
+      }
       const receipt = fingerprint(["engagement", row]);
       entries.push({ key: row.key, receipt, interaction: row });
+      const { threadId } = sentAs(market, row.account, touched) ?? {};
+      if (threadId) threads.set(row.key, threadId);
+      if (lost) return void res.destroy();
       sendJson(res, 201, { key: row.key, receipt });
     },
   });
-  return { origin: server.origin, close: () => server.stop() };
+  return { origin: server.origin, market, close: () => server.stop() };
 }
