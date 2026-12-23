@@ -30,10 +30,17 @@ function valid(row: Interaction) {
   return !row.post || https(row.post);
 }
 
+function subject(row: Interaction) {
+  const value = row.post ?? row.target;
+  const path = URL.parse(value)?.pathname ?? value;
+  const tail = path.replace(/\/+$/, "").split("/").at(-1) ?? "";
+  if (!row.post) return tail.toLowerCase().replace(/^@/, "");
+  if (row.channel === "linkedin") return /(?:^urn:li:activity:|(?:^|-)activity-)(\d+)(?:-|$)/.exec(tail)?.[1] ?? tail;
+  return tail;
+}
+
 function duplicate(a: Interaction, b: Interaction) {
-  const handle = (value: string) => value.toLowerCase().replace(/^@/, "").replace(/\/+$/, "");
-  return a.key === b.key || (a.product === b.product && a.channel === b.channel && a.kind === b.kind &&
-    handle(a.target) === handle(b.target) && a.post === b.post);
+  return a.key === b.key || (a.product === b.product && a.channel === b.channel && a.kind === b.kind && subject(a) === subject(b));
 }
 
 export async function startEngagementEmulator(port = 0) {

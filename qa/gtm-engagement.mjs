@@ -35,6 +35,20 @@ export async function engagement(call) {
     assert.deepEqual(await call(lookup, { headers }), { ...result, interaction: item });
   }
   assert.equal(receipts.size, 5);
+  const second = { key: "f".repeat(64), account: "second", target: "@another" };
+  await submit({ ...follow, ...second, target: "https://x.com/ORGANIZER/" }, 409);
+  await submit({ ...connect, ...second, target: "https://www.linkedin.com/in/organizer/" }, 409);
+  await submit({ ...like, ...second, post: "https://www.instagram.com/reel/workshop/" }, 409);
+  await submit({ ...comment, ...second, post: "https://www.tiktok.com/@another/video/735" }, 409);
+  for (const [key, channel, original, alias] of [
+    ["1", "linkedin", "feed/update/urn:li:activity:123", "posts/label-activity-123-xyz"],
+    ["2", "x", "organizer/status/123", "another/status/123"],
+    ["3", "facebook", "organizer/posts/123", "another/posts/123"],
+  ]) {
+    const item = { ...like, channel, key: key.repeat(64), post: "https://" + channel + ".com/" + original };
+    await submit(item, 201);
+    await submit({ ...item, ...second, post: "https://" + channel + ".com/" + alias }, 409);
+  }
   await call(path + "/" + "f".repeat(64), { headers, status: 404 });
   await submit({ ...follow, product: "other", key: "f".repeat(64) }, 201);
 }
