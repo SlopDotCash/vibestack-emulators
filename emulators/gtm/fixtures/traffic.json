@@ -11,7 +11,7 @@
       "request": null,
       "status": 401,
       "location": false,
-      "response": "{}"
+      "response": "{\"code\":string,\"message\":string,\"serviceErrorCode\":number,\"status\":number}"
     },
     {
       "service": "professional",
@@ -140,9 +140,9 @@
       "auth": false,
       "headers": [],
       "request": null,
-      "status": 401,
+      "status": 400,
       "location": false,
-      "response": "{}"
+      "response": "{\"error\":{\"code\":number,\"fbtrace_id\":string,\"message\":string,\"type\":string}}"
     },
     {
       "service": "threads",
@@ -266,7 +266,7 @@
       "request": null,
       "status": 401,
       "location": false,
-      "response": "{}"
+      "response": "{\"code\":number,\"message\":string,\"status\":string}"
     },
     {
       "service": "pinterest",
@@ -386,9 +386,9 @@
       "auth": false,
       "headers": [],
       "request": null,
-      "status": 401,
+      "status": 400,
       "location": false,
-      "response": "{}"
+      "response": "{\"error\":{\"code\":number,\"fbtrace_id\":string,\"message\":string,\"type\":string}}"
     },
     {
       "service": "page-reels",
@@ -726,9 +726,9 @@
       "auth": false,
       "headers": [],
       "request": null,
-      "status": 401,
+      "status": 403,
       "location": false,
-      "response": "{}"
+      "response": "{\"error\":{\"code\":number,\"details\":[{\"@type\":string,\"domain\":string,\"metadata\":{\"service\":string},\"reason\":string} | {\"@type\":string,\"locale\":string,\"message\":string}],\"errors\":[{\"domain\":string,\"message\":string,\"reason\":string}],\"message\":string,\"status\":string}}"
     },
     {
       "service": "social",
@@ -1903,7 +1903,7 @@
       "request": null,
       "status": 401,
       "location": false,
-      "response": "{}"
+      "response": "{\"error\":{\"code\":number,\"details\":[{\"@type\":string,\"domain\":string,\"metadata\":{\"method\":string,\"service\":string},\"reason\":string}],\"errors\":[{\"domain\":string,\"location\":string,\"locationType\":string,\"message\":string,\"reason\":string}],\"message\":string,\"status\":string}}"
     }
   ]
 }

@@ -14,7 +14,7 @@ function shape(value) {
 function payload(data, headers) {
   const type = headers["content-type"]?.split(";")[0];
   if (!data.length) return null;
-  if (type === "application/json") return shape(JSON.parse(data.toString("utf-8")));
+  if (type === "application/json" || type === "application/problem+json") return shape(JSON.parse(data.toString("utf-8")));
   if (type === "application/x-www-form-urlencoded") return "form " + shape(Object.fromEntries(new URLSearchParams(data.toString("utf-8"))));
   if (type === "image/gif") {
     assert.equal(data.subarray(0, 6).toString(), "GIF89a");
@@ -33,7 +33,7 @@ function fixtureValue(text) {
 function exampleBody(bytes, headers) {
   if (!bytes.length) return null;
   const type = headers["content-type"]?.split(";")[0];
-  if (type === "application/json") return { json: JSON.parse(fixtureValue(bytes.toString("utf8"))) };
+  if (type === "application/json" || type === "application/problem+json") return { json: JSON.parse(fixtureValue(bytes.toString("utf8"))) };
   if (type === "application/x-www-form-urlencoded") {
     const form = new URLSearchParams(bytes.toString("utf8"));
     return { form: [...form].map(([key, value]) => [key, fixtureValue(value)]) };

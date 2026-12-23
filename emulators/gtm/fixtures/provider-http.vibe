@@ -205,7 +205,7 @@ export function startContainerProbe() {
   return probe("instagram", { processing: null, access: 2500, invalid: 100 }, "processing", ({ route }, res, code) => {
     if (route === "GET /v27.0/me" && code !== null) {
       res.statusCode = 400;
-      return json(res, { error: { type: "OAuthException", code, message: "private-value" } });
+      return json(res, { error: { type: "OAuthException", code, message: code === 2500 ? "An active access token is required. private-value" : "private-value" } });
     }
     if (route === "GET /v27.0/me") return json(res, instagramAccount);
     if (route === "POST /v27.0/103/media") return json(res, instagramContainer);

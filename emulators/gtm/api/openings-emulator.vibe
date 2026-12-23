@@ -108,6 +108,7 @@ export function openingRoutes(req: ParsedRequest, res: ServerResponse, retired: 
   if (path === "/himalayas/jobs/api") return himalayas(res, query);
   const category = /^\/weworkremotely\/categories\/([\w-]+)\.rss$/.exec(path);
   if (category) {
+    if (category[1] === "truncated") return sendBytes(res, 200, new TextEncoder().encode('<rss version="2.0"><channel><item>'), "application/rss+xml");
     const feed = category[1] === "remote-product-jobs" ? "weworkremotely-product.rss" : "weworkremotely.rss";
     return sendBytes(res, 200, openingRss(feed), "application/rss+xml; charset=utf-8");
   }

@@ -1,5 +1,5 @@
 import { sha256 } from "./shared.vibe";
-import { decodeBase64 } from "./shared.host.ts";
+import { decodeBase64, encodeUrl } from "./shared.host.ts";
 import { xOwner } from "./x-fixtures.vibe";
 
 const videoBase64 = "AAAAGGZ0eXBpc29tAAACAGlzb21pc28y";
@@ -124,6 +124,6 @@ const publicPosts = { posts: [{
 export function publicSocialRead(route: string): object | undefined {
   if (route === "/api/v1/statuses/" + statusId) return publicStatus;
   if (route === "/api/v1/accounts/" + mastodonAccount.id) return mastodonAccount;
-  if (route === "/xrpc/app.bsky.actor.getProfile?actor=" + encodeURIComponent(did)) return publicProfile;
-  if (route === "/xrpc/app.bsky.feed.getPosts?uris=" + encodeURIComponent(recordId)) return publicPosts;
+  if (route === "/xrpc/app.bsky.actor.getProfile?actor=" + encodeUrl(did)) return publicProfile;
+  if (route === "/xrpc/app.bsky.feed.getPosts?uris=" + encodeUrl(recordId)) return publicPosts;
 }
