@@ -460,6 +460,24 @@ pure def isWorkingTime(weekday: int, hour: int): bool = weekday >= 1 and weekday
 pure def lawWorkIsAwake(weekday: int, hour: int): bool = isWorkingTime(weekday, hour) implies isWaking(hour)
 ```
 
+### An unanswered first email may be followed once, after 14 days
+
+An account that had no answer may start one more thread with the same address
+14 days after the first. A thread started sooner, after an answer, or a third
+time is a breach. The message still leaves, as a mail provider would let it.
+
+```quint
+pure val followUpDays = 14
+pure val threadsValues = Set(0, 1, 2, 3)
+pure val quietDaysValues = Set(0, 13, 14)
+pure def mayStartThread(threads: int, quietDays: int, answered: bool): bool =
+  threads == 0 or (threads == 1 and quietDays >= followUpDays and not(answered))
+pure def lawNoThirdThread(threads: int, quietDays: int, answered: bool): bool =
+  threads >= 2 implies not(mayStartThread(threads, quietDays, answered))
+pure def lawAnAnswerEndsNewThreads(threads: int, quietDays: int): bool =
+  threads >= 1 implies not(mayStartThread(threads, quietDays, true))
+```
+
 ### A second person at a company waits 48 hours, and an account sends at most 50 emails a day
 
 A colleague whom the first person named may be written to at once. A breach

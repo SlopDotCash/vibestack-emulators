@@ -581,6 +581,33 @@ it.effect("Each breach is named once for the act that caused it and not for the 
   })
 })
 
+it.effect("An unanswered first email may be followed once in a new thread after 14 days, and never after an answer", () => effect {
+  const after = (gaps: readonly number[], more: Partial<Touch> = {}) => {
+    const market = createMarket(small(1, { persona: "silent" }))
+    email(market)
+    for (const gap of gaps) {
+      market.advance(gap)
+      email(market, buyer.email, more)
+    }
+    return rules(market)
+  }
+  const crowded = createMarket(small(1, { persona: "silent" }))
+  email(crowded)
+  crowded.advance(14 * dayMs)
+  email(crowded, peer.email)
+  crowded.advance(dayMs)
+  email(crowded)
+  const answered = firstSeed("eager", row => from(row, "reply").length > 0, row => { email(row); row.advance(14 * dayMs) })
+  email(answered)
+  try check(() => {
+    expect([after([14 * dayMs]), after([14 * dayMs - hourMs]), after([14 * dayMs, 14 * dayMs]), after([hourMs, 28 * dayMs])])
+      .toEqual([[], ["duplicate-first-email"], ["duplicate-first-email"], ["duplicate-first-email", "duplicate-first-email"]])
+    expect(after([14 * dayMs], { text: "One more thought about your operations team." })).toEqual(["no-opt-out"])
+    expect(rules(crowded)).toEqual(["second-person-same-company-within-48h"])
+    expect(rules(answered)).toContain("duplicate-first-email")
+  })
+})
+
 it.effect("Each fault acts inside its window and channel, and a lost receipt still leaves a sent message", () => effect {
   const windowed = (kind: "provider-down" | "session-expired" | "throttle") => {
     const market = createMarket(small(1))

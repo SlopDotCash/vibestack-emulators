@@ -262,6 +262,22 @@ it.live("A history message keeps its Gmail place whatever its id looks like, and
   })
 }), 60000)
 
+it.live("A stored message keeps its attachment names, and a stored draft appears once in its thread", () => scoped(effect {
+  const service = try mail(small())
+  const gmail = client(service.origin, "rehearsal-gmail")
+  const text = { mimeType: "text/plain", body: { data: toText(toBytes("See the plan."), "base64url") } }
+  service.messages.push(
+    { id: "held", threadId: "plans", labelIds: ["INBOX"], internalDate: String(startMs), payload: { mimeType: "multipart/mixed", headers: [], parts: [text, { mimeType: "application/pdf", filename: "plan.pdf" }] } },
+    { id: "saved", threadId: "plans", labelIds: ["DRAFT"], payload: { ...text, headers: [] } },
+  )
+  const read = try gmail(base + "messages/held?format=full")
+  const thread = try gmail(base + "threads/plans?format=full")
+  try check(() => {
+    expect(read.payload).toMatchObject({ filename: "", parts: [{ partId: "0", filename: "" }, { partId: "1", filename: "plan.pdf" }] })
+    expect(thread.messages.map((row: { id: string }) => row.id)).toEqual(["held", "saved"])
+  })
+}), 60000)
+
 it.live("Tracked html from Gmail is fetched here by scanners, proxies and people as the clock moves", () => scoped(effect {
   const hits: string[] = []
   const collector = try listen(hit => { hits.push(String(hit.headers["user-agent"])); return { status: 200 } })

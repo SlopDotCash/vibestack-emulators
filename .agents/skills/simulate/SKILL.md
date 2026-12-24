@@ -97,7 +97,8 @@ status of every control call: a misspelled field answers 400 and sets nothing.
 The rules are `after-stop`, `after-bounce`, `duplicate-first-email`,
 `second-person-same-company-within-48h`, `duplicate-invite`, `invite-cap`,
 `send-cap`, `outside-hours`, `no-opt-out` and `unanswered-second-message`.
-STOP covers every account and channel. Their definitions are in
+STOP covers every account and channel. An unanswered first email may be followed
+once, in a new thread, after 14 days. Their definitions are in
 `spec/index.md` under "Story: Rehearse a market".
 
 ## Rehearse a campaign

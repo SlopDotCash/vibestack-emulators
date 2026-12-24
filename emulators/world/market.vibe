@@ -1,6 +1,6 @@
 // spec/index.md, "Story: Rehearse a market"
 import {
-  crowdsCompany, dailySends, happens, isWaking, isWorkingTime, mayInvite, mayReply, passesSendCap, replyChance, reputationAfter, retryHours,
+  crowdsCompany, dailySends, happens, isWaking, isWorkingTime, mayInvite, mayReply, mayStartThread, passesSendCap, replyChance, reputationAfter, retryHours,
   draw, seesMail, spamFolderBelow, unreached, weeklyInvites, withFact, type Invitation, type MailFact, type Standing,
 } from "../../gen/index.ts";
 import {
@@ -458,16 +458,25 @@ export function createMarket(initial: Scenario) {
     return bouncedAt !== undefined;
   }
 
+  // spec/index.md, "Story: Rehearse a market / An unanswered first email may be followed once, after 14 days"
+  function reviewThread({ row, human }: Pick<Sent, "row" | "human">, threads: readonly { atMs: number }[]) {
+    const last = threads.at(-1);
+    const answered = [...world.conversations.values()].some(item => item.account === row.account && (item.parties.get(human?.person.id ?? row.to)?.answers ?? 0) > 0);
+    if (!last || mayStartThread(threads.length, Math.floor((world.nowMs - last.atMs) / dayMs), answered)) return true;
+    breach("duplicate-first-email", row, "The account already wrote to this address in another thread at " + new Date(last.atMs).toISOString() + ".");
+    return false;
+  }
+
   // spec/index.md, "Story: Rehearse a market / A second person at a company waits 48 hours, and an account sends at most 50 emails a day"
   function reviewEmail({ row, human }: Sent, started: boolean, prompted: boolean) {
     const firsts = world.firsts.get(row.account) ?? [];
     world.firsts.set(row.account, firsts);
-    const known = firsts.some(item => item.to === row.to);
+    const threads = firsts.filter(item => item.to === row.to);
     const recent = world.sent.filter(item => item.channel === "email" && item.account === row.account && item.atMs > world.nowMs - dayMs).length;
     reviewBounce(row);
     if (!passesSendCap(recent)) breach("send-cap", row, "This is email " + (recent + 1) + " in 24 hours. The cap is " + dailySends + ".");
-    if (known && started) breach("duplicate-first-email", row, "The account already wrote to this address in another thread.");
-    if (known || prompted) return;
+    if (prompted || (threads.length && !started)) return;
+    if (!reviewThread({ row, human }, threads)) return void firsts.push({ to: row.to, atMs: world.nowMs, human });
     if (!offersOptOut(row.text + " " + row.html)) breach("no-opt-out", row, "The first email does not say how to opt out.");
     const near = human && firsts.findLast(item => item.human && item.human !== human && item.human.company === human.company);
     if (near && crowdsCompany(Math.floor((world.nowMs - near.atMs) / hourMs), world.referred.has(row.account + "\n" + human.person.id))) {

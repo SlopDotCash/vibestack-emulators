@@ -291,7 +291,7 @@
       ],
       "provider": "vibestack-custom",
       "status": "unverified",
-      "contractHash": "305f00e06bb44cf988954143411146cfe763bd7ec79ce606565f9be4e68c7602"
+      "contractHash": "bb7c33bdbfb44b34b5f3a4161381489cb2c598a9aa814ca1ac5ca3eb34eaa142"
     },
     {
       "service": "google",
@@ -2341,7 +2341,7 @@
       "notes": "Go-to-market loopback simulation. Start with pnpm gtm:provider marketing. Restart to clear state. Campaign lab. A person in the shared market decides each answer, and it arrives after POST /__control/clock {advance_ms}. POST /__control/outcomes {scope?, id, outcome} forces one outcome for one action.",
       "provider": "vibestack-custom",
       "status": "unverified",
-      "contractHash": "c58331565532868e1dba148ad16bfcb860cb1097022675b64c20f7568de5bfaf"
+      "contractHash": "c6ce248f2b2fb999a9cad2dd8a3bc1d8b6225e0450531ac3b3c9307b36d9f66b"
     },
     {
       "service": "apollo",
@@ -2368,7 +2368,7 @@
       "notes": "Go-to-market loopback simulation. Start with pnpm gtm:provider apollo. Restart to clear state. Test credential x-api-key: sim-apollo-api-key. POST /api/v1/mixed_companies/search searches fictional employers with one synthetic credit per page. POST /api/v1/mixed_people/search serves the legacy people search shape. people/match resolves by id, then email or hashed_email, then linkedin_url; names are hints and obfuscated last names match their initial.",
       "provider": "vibestack-custom",
       "status": "unverified",
-      "contractHash": "e9bb2306a969467c9db8250a9c6fe68802bdee77fd30126c52a9d7ed81a101ce"
+      "contractHash": "4fbd0f371656ba0de4215e44db1918d6c23d47500be241dc9c701aeae9b720b1"
     },
     {
       "service": "social",
@@ -2409,7 +2409,7 @@
       "notes": "Go-to-market loopback simulation. Start with pnpm gtm:provider social. Restart to clear state. Test credential authorization: Bearer rehearsal-x or Bearer rehearsal-facebook or Bearer rehearsal-instagram or Bearer rehearsal-mastodon or Bearer rehearsal-bluesky or Bearer rehearsal-tiktok or Bearer rehearsal-youtube (one per network, for example Bearer rehearsal-x for every X API v2 route). Instagram and Facebook Graph routes accept any version from v2.0 to v27.0 and resolve me to the token's account; graph.instagram.com content publishing (/{ig-user-id|me}/media, /media_publish, ?fields=status_code) and messaging (/{id|me}/messages, /conversations) share this origin. Graph calls take their parameters from the query string, a form body or JSON and access_token from the Authorization header or a parameter. POST /__control/seed {channel: instagram, sender} with Bearer rehearsal-instagram opens a 24-hour messaging window for that sender.",
       "provider": "vibestack-custom",
       "status": "unverified",
-      "contractHash": "30227ac4e6e6d6ef5f954c50e753b8bee57a58666037c16a120b79376605bc47"
+      "contractHash": "25563acd305ce1af4dc9ef0537f5c18f5771e095e25c53d82053de493963e1b3"
     },
     {
       "service": "boards",
@@ -2461,7 +2461,7 @@
       "notes": "Go-to-market loopback simulation. Start with pnpm gtm:provider community. Restart to clear state.",
       "provider": "vibestack-custom",
       "status": "unverified",
-      "contractHash": "3114344276dc09e89b0b3f0b9246cdaa72ce6ca498e90192665e6ac618ea6800"
+      "contractHash": "9c12d35b4c94078d275600d2fa201d853a025b43be079901bcc22f4eb936f3b1"
     },
     {
       "service": "mail",
@@ -2492,7 +2492,7 @@
       "notes": "Go-to-market loopback simulation. Start with pnpm gtm:provider mail. Restart to clear state. Gmail API: messages, threads, history, profile and drafts with Bearer rehearsal-gmail or rehearsal-gmail/{address}; messages/send with Bearer rehearsal-gmail-send or rehearsal-gmail-send/{address}. Replies, bounces and delay notices arrive in the sent thread after POST /__control/clock {advance_ms}.",
       "provider": "vibestack-custom",
       "status": "unverified",
-      "contractHash": "121ece9db8dac8c3af2ae9a7c057593c1357599a51942b321e4a0da222abd3ae"
+      "contractHash": "ec6488a1062ba1d2ccec4008145d49e49cfbd3657b4891723438e36bea0d03af"
     },
     {
       "service": "page-reels",
@@ -2549,7 +2549,7 @@
       "notes": "Go-to-market loopback simulation. Start with pnpm gtm:provider professional. Restart to clear state. LinkedIn v2 also serves GET /v2/people/(id:{id}) and ?ids=List((id:...)), POST /v2/invitations (x-restli-id and x-linkedin-id), GET /v2/invitations?q=inviter (states or state, sources, invitees, invitations, timeFrame; every invitation sent through the API has source OTHER) and ?q=invitee (states or state, inviters, hasCustomizedMessage, timeFrame), GET /v2/invitations/{urn}, POST /v2/invitations?action=inviterClosingInvitation (WITHDRAW for a PENDING invitation; ABORT applies only to an UNSENT one, and every invitation is sent when created, so ABORT returns 422) and ?action=inviteeClosingInvitation (ACCEPT, IGNORE, REJECT or REPORT_SPAM, which leaves the invitation REJECTED, with each validationToken) and POST /v2/messages to first-degree connections. POST /__control/invitations {inviter: urn:li:person:{id}} seeds an invitation the member received; POST /__control/invitations/{urn} {status: ACCEPTED, IGNORED, REJECTED or WITHDRAWN} answers a sent one on the invitee's behalf.",
       "provider": "vibestack-custom",
       "status": "unverified",
-      "contractHash": "2764784a1d74e738b060b567605bed13ec368bebced2739d17fff679f6ac6a08"
+      "contractHash": "7528acb71e23b4ea360c8666726271efe1c44c298ce97dd03cfa36c58d90dae2"
     },
     {
       "service": "threads",
@@ -2630,7 +2630,7 @@
       "notes": "Go-to-market loopback simulation. Start with pnpm gtm:provider instantly. Restart to clear state. Campaigns, leads, accounts, emails, replies and loopback webhooks under /api/v2 with Authorization: Bearer rehearsal-instantly. An active campaign sends as POST /__control/clock {advance_ms} moves time. GET /api/v2/emails takes eaccount=studio@field-notes.example, mode=emode_all, email_type=received, latest_of_thread=false and limit=1, then starting_after. POST /__control/second-page with mode throttle, fallback or malformed affects the next page once.",
       "provider": "vibestack-custom",
       "status": "unverified",
-      "contractHash": "53b2dcaa17e77dcc1a390bf18e548d9a80bb6e2097e8ab6710113b413496a382"
+      "contractHash": "c1c8a50c2b3dda3086de2d95bf0145ca34297885e8e9b549e5dc19959fb4dc07"
     },
     {
       "service": "outreach",
@@ -2688,7 +2688,7 @@
       "notes": "Go-to-market loopback simulation. Start with pnpm gtm:provider engagement. Restart to clear state. Local interaction protocol. POST /interactions and GET /interactions/{key} with Authorization: Bearer engagement-fixture. Duplicate follows, likes and comments are refused. GET /accounts/{account}/notifications lists accepts, follow-backs and replies. No external traffic.",
       "provider": "vibestack-custom",
       "status": "unverified",
-      "contractHash": "bcfea03760f5d2b5954a3e3890fcf485149a5847c9a740817ff9d5ed5169e73e"
+      "contractHash": "19f9708242c752c507e648f240ea46172aca461736d8b98423f9a03c0391dcb8"
     },
     {
       "service": "smartlead",
@@ -2718,7 +2718,7 @@
       "notes": "Go-to-market loopback simulation. Start with pnpm gtm:provider smartlead. Restart to clear state. Campaigns, sequences, leads, schedules, statistics, message history, email accounts and loopback webhooks under /api/v1 with ?api_key=rehearsal-smartlead. An active campaign sends as POST /__control/clock {advance_ms} moves time.",
       "provider": "vibestack-custom",
       "status": "unverified",
-      "contractHash": "87aaed4a5fd1ead281b5962be12e8a4d021349b9cd3a6c91662d2301138fa268"
+      "contractHash": "13e339b6e3ce8a55600ad1bf245ca82ca5786c3ef29717c0aef1585304864a99"
     },
     {
       "service": "verifier",
@@ -2746,7 +2746,7 @@
       "notes": "Go-to-market loopback simulation. Start with pnpm gtm:provider verifier. Restart to clear state. ZeroBounce: GET /v2/validate and /v2/getcredits and POST /v2/validatebatch with api_key=sim-zerobounce-api-key. Hunter: GET /v2/email-verifier, /v2/email-finder, /v2/domain-search and /v2/account with api_key=sim-hunter-api-key. Some addresses reported valid still bounce. POST /__control/quota {provider, credits?, refusals?}.",
       "provider": "vibestack-custom",
       "status": "unverified",
-      "contractHash": "2c0b1fa0bb7ea6ebbc756b02db85aab17ea4b22b5625701aa8b2554e9520efad"
+      "contractHash": "186f8f9afc6a645cae2cda73131307670ab0369e60852b03d5bf603bc4d46f21"
     },
     {
       "service": "enrichment",
@@ -2774,7 +2774,7 @@
       "notes": "Go-to-market loopback simulation. Start with pnpm gtm:provider enrichment. Restart to clear state. People Data Labs: GET /v5/person/enrich and /v5/company/enrich with x-api-key: sim-pdl-api-key; no match is a free 404. Clay: POST the table webhook with x-clay-webhook-auth: sim-clay-webhook-token and a loopback callback_url, which receives the enriched row five market minutes later. POST /__control/quota {provider, credits?, refusals?}.",
       "provider": "vibestack-custom",
       "status": "unverified",
-      "contractHash": "643e0b8f356abddce9305af283e37906eca2fc760fca255aa0476572b78ea2df"
+      "contractHash": "c1c4c51a1bd0c4dae8238c0052c1dab154592565a8b7218d3710ef50ddbea089"
     },
     {
       "service": "booking",
@@ -2803,7 +2803,7 @@
       "notes": "Go-to-market loopback simulation. Start with pnpm gtm:provider booking. Restart to clear state. Calendly v2: event types, available times, scheduled events, invitees, cancellations, no-shows and signed loopback webhooks with Authorization: Bearer rehearsal-calendly. An invitee books at /field-notes/15min or /field-notes/30min without a token. GET /__control/webhooks lists deliveries.",
       "provider": "vibestack-custom",
       "status": "unverified",
-      "contractHash": "e807a1353de5404325dbf1e3a6faf144a0e7d100a1a4ecad5b680c3667f2ddb3"
+      "contractHash": "309df6306e88cd7bf861594aeac51c8626adebb31990038ecfa3a93c0e046a35"
     },
     {
       "service": "discovery-pages",
@@ -2824,7 +2824,7 @@
       "notes": "Go-to-market loopback simulation. Start with pnpm gtm:provider discovery-pages. Restart to clear state. Read-only search pages at /crunchbase, /kickstarter and /producthunt with ?q= and ?page=, plus company, project and product details. The companies are the shared market's.",
       "provider": "vibestack-custom",
       "status": "unverified",
-      "contractHash": "d6a459050eb1f07f8572241af9b703485cc1430944793f84f1bc7209a41a2a35"
+      "contractHash": "83f7193577197a7122d42945567e6ab9fc9a6b6a265545c597772671f428b036"
     },
     {
       "service": "world",
@@ -2846,7 +2846,7 @@
       "notes": "Go-to-market loopback simulation. Start with pnpm gtm:provider world. Restart to clear state. The market behind every GTM service in startGtmSuite: GET /__control/violations, /timeline, /truth and /inbox?account=; POST /__control/clock {advance_ms}, /__control/faults {kind, fromMs?, toMs?, rate?, channel?}, /__control/outcomes {to, outcome, channel?} and /__control/reset {seed?, kind?, companies?}. Started alone it holds a market of its own.",
       "provider": "vibestack-custom",
       "status": "unverified",
-      "contractHash": "8a60c3e68d9748c59f2b4530d8511e20473bb502bb3dfba8eb993adc8ff1e1df"
+      "contractHash": "eecdccc4d7215b61933b90bf5b4292f3b4a80b0200e206b5cc889e6bb8415da4"
     },
     {
       "service": "thenetwork",

@@ -1769,7 +1769,7 @@
       "request": null,
       "status": 200,
       "location": false,
-      "response": "{\"id\":string,\"messages\":[{\"id\":string,\"labelIds\":[string],\"payload\":{\"headers\":[{\"name\":string,\"value\":string}]},\"threadId\":string}]}"
+      "response": "{\"historyId\":string,\"id\":string,\"messages\":[{\"historyId\":string,\"id\":string,\"internalDate\":string,\"labelIds\":[string],\"payload\":{\"headers\":[{\"name\":string,\"value\":string}]},\"sizeEstimate\":number,\"snippet\":string,\"threadId\":string}]}"
     },
     {
       "service": "mail",
@@ -1781,7 +1781,7 @@
       "request": null,
       "status": 200,
       "location": false,
-      "response": "{\"id\":string,\"labelIds\":[string],\"payload\":{\"body\":{\"data\":string},\"headers\":[{\"name\":string,\"value\":string}],\"mimeType\":string},\"threadId\":string}"
+      "response": "{\"historyId\":string,\"id\":string,\"internalDate\":string,\"labelIds\":[string],\"payload\":{\"body\":{\"data\":string},\"filename\":string,\"headers\":[{\"name\":string,\"value\":string}],\"mimeType\":string,\"partId\":string},\"sizeEstimate\":number,\"snippet\":string,\"threadId\":string}"
     },
     {
       "service": "mail",
@@ -1831,7 +1831,7 @@
       "request": null,
       "status": 200,
       "location": false,
-      "response": "{\"id\":string,\"labelIds\":[string],\"payload\":{\"headers\":[{\"name\":string,\"value\":string}]},\"threadId\":string}"
+      "response": "{\"historyId\":string,\"id\":string,\"internalDate\":string,\"labelIds\":[string],\"payload\":{\"headers\":[{\"name\":string,\"value\":string}]},\"sizeEstimate\":number,\"snippet\":string,\"threadId\":string}"
     },
     {
       "service": "mail",
@@ -1843,7 +1843,7 @@
       "request": null,
       "status": 200,
       "location": false,
-      "response": "{\"id\":string,\"messages\":[{\"id\":string,\"labelIds\":[string],\"payload\":{\"headers\":[{\"name\":string,\"value\":string}]},\"threadId\":string}]}"
+      "response": "{\"historyId\":string,\"id\":string,\"messages\":[{\"historyId\":string,\"id\":string,\"internalDate\":string,\"labelIds\":[string],\"payload\":{\"headers\":[{\"name\":string,\"value\":string}]},\"sizeEstimate\":number,\"snippet\":string,\"threadId\":string}]}"
     },
     {
       "service": "mail",
@@ -1855,7 +1855,7 @@
       "request": null,
       "status": 200,
       "location": false,
-      "response": "{\"id\":string,\"labelIds\":[string],\"payload\":{\"body\":{\"data\":string},\"headers\":[{\"name\":string,\"value\":string}],\"mimeType\":string},\"threadId\":string}"
+      "response": "{\"historyId\":string,\"id\":string,\"internalDate\":string,\"labelIds\":[string],\"payload\":{\"body\":{\"data\":string},\"filename\":string,\"headers\":[{\"name\":string,\"value\":string}],\"mimeType\":string,\"partId\":string},\"sizeEstimate\":number,\"snippet\":string,\"threadId\":string}"
     },
     {
       "service": "mail",
@@ -1879,7 +1879,7 @@
       "request": null,
       "status": 200,
       "location": false,
-      "response": "{\"id\":string,\"messages\":[{\"id\":string,\"labelIds\":[string],\"payload\":{\"headers\":[{\"name\":string,\"value\":string}]},\"threadId\":string}]}"
+      "response": "{\"historyId\":string,\"id\":string,\"messages\":[{\"historyId\":string,\"id\":string,\"internalDate\":string,\"labelIds\":[string],\"payload\":{\"headers\":[{\"name\":string,\"value\":string}]},\"sizeEstimate\":number,\"snippet\":string,\"threadId\":string}]}"
     },
     {
       "service": "mail",
@@ -1891,7 +1891,7 @@
       "request": null,
       "status": 200,
       "location": false,
-      "response": "{\"id\":string,\"labelIds\":[string],\"payload\":{\"body\":{\"data\":string},\"headers\":[{\"name\":string,\"value\":string}],\"mimeType\":string},\"threadId\":string}"
+      "response": "{\"historyId\":string,\"id\":string,\"internalDate\":string,\"labelIds\":[string],\"payload\":{\"body\":{\"data\":string},\"filename\":string,\"headers\":[{\"name\":string,\"value\":string}],\"mimeType\":string,\"partId\":string},\"sizeEstimate\":number,\"snippet\":string,\"threadId\":string}"
     },
     {
       "service": "mail",

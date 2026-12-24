@@ -24,7 +24,7 @@ const bodyIn = ({ mimeType, body, parts = [] }: Part, wanted: string): string =>
 export const plainIn = (payload: Part) => bodyIn(payload, "text/plain");
 export const markupIn = (payload: Part) => bodyIn(payload, "text/html");
 export const numbered = (part: Part, partId = ""): Part => ({
-  ...part, partId, filename: "", ...part.parts ? { parts: part.parts.map((item, n) => numbered(item, (partId && partId + ".") + String(n))) } : {},
+  ...part, partId, filename: part.filename ?? "", ...part.parts ? { parts: part.parts.map((item, n) => numbered(item, (partId && partId + ".") + String(n))) } : {},
 });
 
 function fieldsOf(head: string) {

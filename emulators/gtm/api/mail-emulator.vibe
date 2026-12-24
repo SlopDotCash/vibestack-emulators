@@ -333,7 +333,7 @@ effect function handle(state: MailEmulator, boxOf: (account?: string) => Box | u
   if (!id || extra !== undefined || !["full", "metadata", "minimal"].includes(format)) return reply({}, 404);
   const only = searchParams.getAll("metadataHeaders");
   if (kind === "threads") {
-    const messages = [...box.messages, ...listing(box).filter(row => row.labelIds.includes("DRAFT"))].filter(row => row.threadId === id);
+    const messages = [...box.messages, ...listing(box).filter(row => row.labelIds.includes("DRAFT") && !box.messages.includes(row))].filter(row => row.threadId === id);
     if (messages.length) return reply({ id, historyId: String(box.revision), messages: messages.map(row => view(box, row, format, only)) });
   }
   if (kind === "messages") {
