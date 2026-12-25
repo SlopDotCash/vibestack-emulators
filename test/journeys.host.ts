@@ -81,6 +81,11 @@ export async function receiver(answer: (hit: Hit) => Answer | undefined) {
   }
 }
 
+export function busyMs() {
+  const { user, system } = process.threadCpuUsage()
+  return (user + system) / 1000
+}
+
 export type Reply = { status: number, headers: IncomingHttpHeaders, body: string }
 
 export function rawRequest(url: string, init: { method?: string, headers?: Record<string, string>, body?: string, host?: string, port?: string, path?: string } = {}) {

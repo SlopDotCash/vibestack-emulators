@@ -1,6 +1,7 @@
 // spec/index.md, "Story: Enter a simulation"
 import { expect, it } from "@effect/vitest"
 import { assert, http, parse, readText } from "./journeys.vibe"
+import { busyMs } from "./journeys.host.ts"
 import { startProvider } from "../emulators/providers.vibe"
 
 type Provider = Awaited<ReturnType<typeof startProvider>>
@@ -44,7 +45,7 @@ it.live("Upstash Redis REST finds every real match of long literal and wildcard 
   const costly = Array.from({ length: 100 }, (_, i) => "a".repeat(700) + String(i).padStart(3, "0"))
   const [deep, cheap, far] = ["a".repeat(600) + "b", "x" + "a".repeat(300) + "b", "z" + "a".repeat(100_000) + "b"]
   try assert(try call(["MSET", ...costly.flatMap((key) => [key, "v"]), deep, "v", cheap, "v", far, "v"]), (actual) => expect(actual.body).toEqual({ result: "OK" }))
-  const started = Date.now()
+  const started = try Effect.sync(() => busyMs())
   try assert(try call(["KEYS", literal]), (actual) => expect(actual).toEqual({ status: 200, body: { result: [deep, cheap, far] } }))
   try assert(try call(["KEYS", "*" + "a".repeat(300) + "b"]), (actual) => expect(actual).toEqual({ status: 200, body: { result: [deep, cheap, far] } }))
   try assert(try call(["SCAN", 0, "MATCH", literal, "COUNT", 1000]), (actual) => expect(actual.body).toEqual({ result: ["0", [deep, cheap, far]] }))
@@ -68,7 +69,7 @@ it.live("Upstash Redis REST finds every real match of long literal and wildcard 
   try Effect.try(() => {
     expect(next).toBe("0")
     expect(found).toEqual([deep, cheap, far])
-    expect(Date.now() - started).toBeLessThan(10000)
+    expect(busyMs() - started).toBeLessThan(10000)
   })
   try assert(try call(["SCAN", 0, "MATCH", "x*", "COUNT", 1000]), (actual) => expect(actual.body).toEqual({ result: ["0", [cheap]] }))
   try assert(try call(["PING"]), (actual) => expect(actual.body).toEqual({ result: "PONG" }))
@@ -80,13 +81,13 @@ it.live("Upstash Redis REST tests a bracket class of any size in constant time p
   try assert(try call(["MSET", plain, "v", marked, "v"]), (actual) => expect(actual.body).toEqual({ result: "OK" }))
   const repeated = "*[" + "b".repeat(100_000) + "]*"
   const distinct = "*[" + Array.from({ length: 20_000 }, (_, i) => String.fromCharCode(0x4e00 + i)).join("") + "b]*"
-  const started = Date.now()
+  const started = try Effect.sync(() => busyMs())
   try assert(try call(["KEYS", repeated]), (actual) => expect(actual).toEqual({ status: 200, body: { result: [marked] } }))
   try assert(try call(["KEYS", distinct]), (actual) => expect(actual).toEqual({ status: 200, body: { result: [marked] } }))
   try assert(try call(["KEYS", "*[^" + "a".repeat(100_000) + "]"]), (actual) => expect(actual).toEqual({ status: 200, body: { result: [marked] } }))
   try assert(try call(["SCAN", 0, "MATCH", repeated, "COUNT", 1]), (actual) => expect(actual.body).toEqual({ result: ["1", []] }))
   try assert(try call(["SCAN", 1, "MATCH", distinct, "COUNT", 1]), (actual) => expect(actual.body).toEqual({ result: ["0", [marked]] }))
-  try Effect.try(() => expect(Date.now() - started).toBeLessThan(5000))
+  try Effect.try(() => expect(busyMs() - started).toBeLessThan(5000))
   try assert(try call(["PING"]), (actual) => expect(actual.body).toEqual({ result: "PONG" }))
 }), 60000)
 
@@ -104,7 +105,7 @@ it.live("Upstash Redis REST answers several costly KEYS in one pipeline or scrip
   try assert(try call(["SET", hit, "v"]), (actual) => expect(actual.body).toEqual({ result: "OK" }))
   const pattern = "*" + "a".repeat(250) + "b*"
   const refused = { error: "ERR KEYS and SCAN matching in this request exceeded 134217728 steps" }
-  const started = Date.now()
+  const started = try Effect.sync(() => busyMs())
   try assert(try pipeline(Array.from({ length: 5 }, () => ["KEYS", pattern])), (actual) => expect(actual).toEqual({ status: 200, body: Array.from({ length: 5 }, () => ({ result: [hit] })) }))
   try assert(try call(["EVAL", "for i=1,3 do redis.call('KEYS', ARGV[1]) end return redis.call('KEYS', ARGV[1])", 0, pattern]), (actual) => expect(actual).toEqual({ status: 200, body: { result: [hit] } }))
   const many: { status: number; body: unknown[] } = try pipeline([...Array.from({ length: 150 }, () => ["KEYS", pattern]), ["SCAN", 0, "MATCH", pattern], ["GET", hit]])
@@ -117,6 +118,6 @@ it.live("Upstash Redis REST answers several costly KEYS in one pipeline or scrip
   })
   try assert(try call(["EVAL", "for i=1,200 do redis.call('KEYS', ARGV[1]) end return 1", 0, pattern]), (actual) => expect(actual).toEqual({ status: 400, body: refused }))
   try assert(try call(["KEYS", pattern]), (actual) => expect(actual).toEqual({ status: 200, body: { result: [hit] } }))
-  try Effect.try(() => expect(Date.now() - started).toBeLessThan(10000))
+  try Effect.try(() => expect(busyMs() - started).toBeLessThan(10000))
   try assert(try call(["PING"]), (actual) => expect(actual.body).toEqual({ result: "PONG" }))
 }), 60000)

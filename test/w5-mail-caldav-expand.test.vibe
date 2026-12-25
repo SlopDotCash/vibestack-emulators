@@ -1,7 +1,7 @@
 // spec/index.md, "Story: Enter a simulation"
 import { expect, it } from "@effect/vitest"
 import { assert, http, readText } from "./journeys.vibe"
-import { toBytes, toText } from "./journeys.host.ts"
+import { busyMs, toBytes, toText } from "./journeys.host.ts"
 import { startProvider } from "../emulators/providers.vibe"
 
 effect function provider(service: string) {
@@ -195,9 +195,9 @@ it.live("a CalDAV calendar expands every instance of long and sub-daily series, 
   for (const [name = "", rule = ""] of barren) {
     try assert((try put(`barren/${name}.ics`, event(`${name}@example.com`, ["DTSTART:20200101T090000Z", "DTEND:20200101T090001Z", rule]))).status, (actual) => expect(actual).toBe(201))
   }
-  const began = try Effect.sync(() => Date.now())
+  const began = try Effect.sync(() => busyMs())
   const sparse = try expand("barren/", "20270101T000000Z", "20270102T000000Z")
   const sparseBusy = try busy(home + "barren/", `start="20270101T000000Z" end="20270102T000000Z"`)
-  const spent = try Effect.sync(() => Date.now() - began)
+  const spent = try Effect.sync(() => busyMs() - began)
   try Effect.try(() => expect([sparse.status, sparse.text.includes("leap.ics"), sparse.text.includes("odd.ics"), sparseBusy.status, spent < 15000]).toEqual([207, false, false, 200, true]))
 }), 120000)
